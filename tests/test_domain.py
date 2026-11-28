@@ -1,9 +1,6 @@
 import unittest
 from datetime import datetime, timedelta
-from smart_home_energy.domain import (
-    TAIPEI, LogicalClock, TaskConstraints, Tariff, WashProgram, encode, decode,
-    integrate, make_plan, find_schedule, validate_plan, ApprovalEnvelope,
-)
+from smart_home_energy.core.domain import TAIPEI, LogicalClock, TaskConstraints, Tariff, WashProgram, encode, decode, integrate, make_plan, find_schedule, validate_plan, ApprovalEnvelope
 
 
 class DomainTests(unittest.TestCase):

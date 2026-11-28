@@ -6,11 +6,11 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
 
-from smart_home_energy.bulb import VirtualBulb
-from smart_home_energy.bulb_control import BulbController
-from smart_home_energy.domain import LogicalClock, TAIPEI
-from smart_home_energy.lighting_runner import LightingRuleRunner, RULE_SOURCE, lighting_snapshot
-from smart_home_energy.repository import Repository
+from smart_home_energy.devices.bulb.service import VirtualBulb
+from smart_home_energy.control.bulb_controller import BulbController
+from smart_home_energy.core.domain import LogicalClock, TAIPEI
+from smart_home_energy.control.lighting_runner import LightingRuleRunner, RULE_SOURCE, lighting_snapshot
+from smart_home_energy.storage.repository import Repository
 from test_control import FakeTransport
 
 

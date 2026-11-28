@@ -9,11 +9,11 @@ import threading
 import unittest
 from uuid import uuid4
 
-from smart_home_energy.ac import ACState
-from smart_home_energy.config import HemsSettings
-from smart_home_energy.domain import utcnow
-from smart_home_energy.multi_agent import run_household
-from smart_home_energy.repository import Repository
+from smart_home_energy.devices.ac.service import ACState
+from smart_home_energy.core.config import HemsSettings
+from smart_home_energy.core.domain import utcnow
+from smart_home_energy.agents.orchestrator import run_household
+from smart_home_energy.storage.repository import Repository
 
 
 @unittest.skipUnless(os.getenv("RUN_AGENT_INTEGRATION_TESTS", "").lower() in {"1", "true", "yes"},

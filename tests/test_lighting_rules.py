@@ -2,8 +2,8 @@ from dataclasses import replace
 from datetime import datetime, timedelta, UTC
 import pytest
 
-from smart_home_energy.lighting_rules import *
-from smart_home_energy.research import SCENARIOS, scenario
+from smart_home_energy.control.lighting_rules import *
+from smart_home_energy.core.research import SCENARIOS, scenario
 
 BASE = datetime(2026, 11, 2, 10, tzinfo=UTC)
 

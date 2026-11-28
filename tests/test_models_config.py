@@ -8,8 +8,8 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
-from smart_home_energy.config import Settings
-from smart_home_energy.models import Telemetry
+from smart_home_energy.core.config import Settings
+from smart_home_energy.core.models import Telemetry
 
 
 def sample(**changes: object) -> Telemetry:
@@ -49,7 +49,7 @@ class SettingsTests(unittest.TestCase):
             "MQTT_HOST=127.0.0.2\nMQTT_PORT=1884\nMQTT_TOPIC=test/from-file\n",
             encoding="utf-8",
         )
-        self.enterContext(patch("smart_home_energy.config.ENV_FILE", self.env_file))
+        self.enterContext(patch("smart_home_energy.core.config.ENV_FILE", self.env_file))
         self.enterContext(patch.dict(os.environ, {}, clear=True))
 
     def test_loads_settings_from_dotenv(self) -> None:

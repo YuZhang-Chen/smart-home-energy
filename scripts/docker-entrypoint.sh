@@ -26,13 +26,13 @@ mosquitto -c /app/mosquitto/mosquitto.conf -d
 sleep 1
 
 echo "[2/4] 啟動虛擬設備 (AC / Washer / Bulb) 與背景控制服務 (Controller)..."
-python -m smart_home_energy.ac > artifacts/runtime/ac.out.log 2> artifacts/runtime/ac.err.log &
-python -m smart_home_energy.washer > artifacts/runtime/washer.out.log 2> artifacts/runtime/washer.err.log &
-python -m smart_home_energy.bulb > artifacts/runtime/bulb.out.log 2> artifacts/runtime/bulb.err.log &
-python -m smart_home_energy.control > artifacts/runtime/control.out.log 2> artifacts/runtime/control.err.log &
+python -m smart_home_energy.devices.ac.service > artifacts/runtime/ac.out.log 2> artifacts/runtime/ac.err.log &
+python -m smart_home_energy.devices.washer.service > artifacts/runtime/washer.out.log 2> artifacts/runtime/washer.err.log &
+python -m smart_home_energy.devices.bulb.service > artifacts/runtime/bulb.out.log 2> artifacts/runtime/bulb.err.log &
+python -m smart_home_energy.control.washer_controller > artifacts/runtime/control.out.log 2> artifacts/runtime/control.err.log &
 
 echo "[3/4] 啟動 Copilot Runtime (127.0.0.1:${HEMS_COPILOT_RUNTIME_PORT})..."
 (cd /app/web && node node_modules/tsx/dist/cli.mjs runtime/server.ts > /app/artifacts/runtime/copilot-runtime.out.log 2> /app/artifacts/runtime/copilot-runtime.err.log) &
 
 echo "[4/4] 啟動 FastAPI 與 3D 智慧客廳入口 (${HEMS_HOST}:${PORT})..."
-exec python -m smart_home_energy.api --host "${HEMS_HOST}" --port "${PORT}"
+exec python -m smart_home_energy.http_api.app --host "${HEMS_HOST}" --port "${PORT}"

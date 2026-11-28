@@ -131,13 +131,19 @@ def _start_background_services(api_port: int, runtime_port: int) -> list[subproc
             print("[HF-Deploy] WARNING: 'mosquitto' binary not found in PATH.", flush=True)
 
     # 2. Start Python virtual devices & resident controller
-    for name in ("ac", "washer", "bulb", "control"):
+    service_modules = (
+        ("ac", "smart_home_energy.devices.ac.service"),
+        ("washer", "smart_home_energy.devices.washer.service"),
+        ("bulb", "smart_home_energy.devices.bulb.service"),
+        ("control", "smart_home_energy.control.washer_controller"),
+    )
+    for name, module in service_modules:
         print(f"[HF-Deploy] Starting Python background service: {name}...", flush=True)
         out_log = open(runtime_dir / f"{name}.out.log", "a", encoding="utf-8")
         err_log = open(runtime_dir / f"{name}.err.log", "a", encoding="utf-8")
         processes.append(
             subprocess.Popen(
-                [sys.executable, "-m", f"smart_home_energy.{name}"],
+                [sys.executable, "-m", module],
                 cwd=str(ROOT),
                 stdout=out_log,
                 stderr=err_log,
@@ -176,7 +182,7 @@ def main() -> None:
 
     _start_background_services(api_port=api_port, runtime_port=runtime_port)
 
-    from smart_home_energy.api import create_app
+    from smart_home_energy.http_api.app import create_app
 
     fastapi_app = create_app()
 

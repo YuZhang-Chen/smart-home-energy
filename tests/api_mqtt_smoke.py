@@ -16,8 +16,8 @@ from uuid import uuid4
 
 import httpx
 
-from smart_home_energy.domain import utcnow
-from smart_home_energy.repository import Repository
+from smart_home_energy.core.domain import utcnow
+from smart_home_energy.storage.repository import Repository
 
 
 def main():

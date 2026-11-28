@@ -1,7 +1,7 @@
 import math
 import unittest
 
-from smart_home_energy.simulator import AirConditioner, integrate_energy
+from smart_home_energy.transport.simulator import AirConditioner, integrate_energy
 
 
 class SimulatorTests(unittest.TestCase):

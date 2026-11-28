@@ -2,6 +2,14 @@
 
 記錄各版本的重要變更，最新版本放最上方。格式參考 [Sample CHANGELOG](https://gist.github.com/juampynr/4c18214a8eb554084e21d6e288a18a2c)，使用版本號、日期及 Added／Changed／Fixed 分類；版本 commit 以對應的 `v{版本號}:` 開頭。既有未編版紀錄保留原標題。
 
+## [資料夾重構] - 2026-11-29
+
+- 後端 `src/smart_home_energy/` 重組為 `agents/`、`http_api/`、`control/`、`devices/`、`storage/`、`transport/`、`core/` 七層子套件，拆解模組並移除舊頂層 `.py`。
+- 前端 `web/src/` 依 React 元件化分區為 `components/`、`scene/`、`pages/`、`hooks/`、`services/`、`utils/`、`types/`、`styles/`，從 `App.tsx`、`DevicePanel.tsx`、`SystemViews.tsx` 抽出獨立元件與分頁。
+- 同步更新 `app.py`、`scripts/`、`tests/` 與 `README.md` 模組路徑，並通過前端 Vitest（30/30）、`npm run build` 與後端重構單元測試驗證。
+
+---
+
 ## [v1.7.0] - 2026-11-29
 
 串接 vLLM OpenAI-compatible Whisper ASR（`model="Asr"`）至前端「家庭助理」側邊欄對話框，支援在瀏覽器直接錄製語音、自動轉為 16 kHz 單聲道 WAV 上傳辨識（保留語言自動偵測以利中英混合指令），並將轉錄結果填入輸入框供使用者確認後送出。對應 commit：`v1.7.0: integrate vLLM Whisper ASR into frontend chat dialog`。

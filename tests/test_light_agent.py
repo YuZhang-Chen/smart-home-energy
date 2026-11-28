@@ -9,14 +9,14 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
 
-from smart_home_energy.agent_roles import agent_roles
-from smart_home_energy.bulb import VirtualBulb
-from smart_home_energy.bulb_control import BulbController
-from smart_home_energy.config import HemsSettings
-from smart_home_energy.light_agent import LightTools
-from smart_home_energy.multi_agent import run_household
-from smart_home_energy.repository import Repository
-from smart_home_energy.domain import utcnow
+from smart_home_energy.agents.roles import agent_roles
+from smart_home_energy.devices.bulb.service import VirtualBulb
+from smart_home_energy.control.bulb_controller import BulbController
+from smart_home_energy.core.config import HemsSettings
+from smart_home_energy.agents.specialists.light_agent import LightTools
+from smart_home_energy.agents.orchestrator import run_household
+from smart_home_energy.storage.repository import Repository
+from smart_home_energy.core.domain import utcnow
 from test_agent import FakeModel, action
 from test_control import FakeTransport
 

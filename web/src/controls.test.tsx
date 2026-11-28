@@ -9,11 +9,11 @@ import {
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import App, { CurtainActionCard, LightActionCard, ProposalCard, TVActionCard } from "./App";
-import { DiagnosticsView, SettingsView } from "./SystemViews";
-import CurtainControl from "./CurtainControl";
-import TVControl from "./TVControl";
-import { useCommands } from "./api";
-import DevicePanel, { PlanForm } from "./DevicePanel";
+import { DiagnosticsView, SettingsView } from "./pages";
+import CurtainControl from "./components/devices/CurtainControl";
+import TVControl from "./components/devices/TVControl";
+import { useCommands } from "./hooks/useHome";
+import DevicePanel, { PlanForm } from "./components/devices/DevicePanel";
 import {
   devices,
   isAnimating,
@@ -30,7 +30,7 @@ vi.mock("@copilotkit/react-core/v2", () => ({
   useRenderTool: () => undefined,
 }));
 
-vi.mock("./Scene", () => ({
+vi.mock("./scene/Scene", () => ({
   default: ({ lightOn }: { lightOn: boolean }) => (
     <div data-testid="scene" data-light={String(lightOn)} />
   ),

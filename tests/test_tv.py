@@ -11,13 +11,14 @@ from types import SimpleNamespace
 from fastapi.testclient import TestClient
 import pytest
 
-from smart_home_energy import tv
-from smart_home_energy.agent import ProviderUnavailable
-from smart_home_energy.api import create_app
-from smart_home_energy.config import HemsSettings
-from smart_home_energy.multi_agent import SharedBudget
-from smart_home_energy.repository import Repository
-from smart_home_energy.tv_control import TVController
+from smart_home_energy.devices.tv import service as tv
+from smart_home_energy.agents.specialists.tv_agent import TVTools, tv_session
+from smart_home_energy.agents.runtime import ProviderUnavailable
+from smart_home_energy.http_api.app import create_app
+from smart_home_energy.core.config import HemsSettings
+from smart_home_energy.agents.runtime import SharedBudget
+from smart_home_energy.storage.repository import Repository
+from smart_home_energy.control.tv_controller import TVController
 
 
 @pytest.fixture
@@ -144,7 +145,7 @@ def test_tv_session_deterministic_and_llm_fallback_log_tools_and_audit(isolated_
     event = SimpleNamespace(event_id="evt-1", payload={"text": "打開電視切到 HDMI 3 並把音量調到 35"})
     budget = SharedBudget(hems, [])
 
-    run = asyncio.run(tv.tv_session(repo, event, budget, "parent-1", "root-1"))
+    run = asyncio.run(tv_session(repo, event, budget, "parent-1", "root-1"))
     assert run["status"] == "completed"
     assert run["provider"] == "deterministic-tv-agent"
     assert repo.device("tv-1")["power"] is True
@@ -154,7 +155,7 @@ def test_tv_session_deterministic_and_llm_fallback_log_tools_and_audit(isolated_
     # LLM 不可用時降級到 deterministic-tv-fallback 並補寫 tool_logs 與 audit
     event2 = SimpleNamespace(event_id="evt-2", payload={"text": "幫我靜音"})
     failing_budget = SharedBudget(hems, [FailingProvider()])
-    run2 = asyncio.run(tv.tv_session(repo, event2, failing_budget, "parent-2", "root-2"))
+    run2 = asyncio.run(tv_session(repo, event2, failing_budget, "parent-2", "root-2"))
     assert run2["status"] == "completed"
     assert run2["provider"] == "deterministic-tv-fallback"
     assert repo.device("tv-1")["muted"] is True
@@ -168,7 +169,7 @@ def test_tv_session_deterministic_and_llm_fallback_log_tools_and_audit(isolated_
 
 def test_tv_tools_scope_and_auto_power_on(isolated_tv):
     repo, _ = isolated_tv
-    tools = tv.TVTools(repo, "root-scope", "切換 HDMI 4")
+    tools = TVTools(repo, "root-scope", "切換 HDMI 4")
 
     with pytest.raises(ValueError, match="只能控制 tv-1"):
         tools.control_tv(device_id="ac-1", power=True)
@@ -195,7 +196,7 @@ def test_compat_tv_router_records_sqlite_audit(isolated_tv):
 
 
 def test_agui_tv_and_curtain_card_serialization():
-    from smart_home_energy.assistant_service import agui_event
+    from smart_home_energy.http_api.agui import agui_event
 
     tv_frames = agui_event(
         {"kind": "tv_card", "tool_call_id": "tv:run-1", "device_id": "tv-1", "summary": "已切換至 HDMI2"},

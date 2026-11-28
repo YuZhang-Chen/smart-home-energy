@@ -10,10 +10,10 @@ import sys
 import time
 from uuid import uuid4
 
-from smart_home_energy.config import Settings
-from smart_home_energy.domain import TaskConstraints, encode, decode
-from smart_home_energy.repository import Repository
-from smart_home_energy.washer import DeviceCommand, WasherTransport
+from smart_home_energy.core.config import Settings
+from smart_home_energy.core.domain import TaskConstraints, encode, decode
+from smart_home_energy.storage.repository import Repository
+from smart_home_energy.devices.washer.service import DeviceCommand, WasherTransport
 
 ROOT = Path(__file__).resolve().parents[1]
 

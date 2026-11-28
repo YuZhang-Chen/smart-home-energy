@@ -15,16 +15,20 @@ import {
   Blinds,
 } from "lucide-react";
 import {
-  CopilotChatInput,
   CopilotSidebar,
   useConfigureSuggestions,
   useRenderTool,
-  type CopilotChatInputProps,
 } from "@copilotkit/react-core/v2";
 import { z } from "zod";
-import { json, useCommands, useHome } from "./api";
-import { convertAudioBlobToWav } from "./audioWav";
-import DayNightControls from "./DayNightControls";
+import { useCommands, useHome } from "./hooks/useHome";
+import {
+  CurtainActionCard,
+  LightActionCard,
+  ProposalCard,
+  TVActionCard,
+  VoiceChatInput,
+} from "./components/assistant";
+import DayNightControls from "./components/controls/DayNightControls";
 import {
   calculateDayNight,
   clockWithMode,
@@ -36,20 +40,19 @@ import {
   toggleSimulation,
   type DayNightState,
   type TimeMode,
-} from "./dayNight";
-import DevicePanel, { PlanForm } from "./DevicePanel";
-import { DiagnosticsView, EnergyView, SettingsView } from "./SystemViews";
+} from "./utils/dayNight";
+import DevicePanel from "./components/devices/DevicePanel";
+import { DiagnosticsView, EnergyView, SettingsView } from "./pages";
 import {
   devices,
   isFresh,
   labels,
   type DeviceId,
-  type SceneDevice,
-  type Task,
   type Home,
+  type SceneDevice,
 } from "./types";
 
-const Scene = lazy(() => import("./Scene"));
+const Scene = lazy(() => import("./scene/Scene"));
 const icons = {
   "ac-1": Wind,
   "washer-1": WashingMachine,
@@ -61,26 +64,7 @@ const icons = {
 
 // Keep the chat shell isolated from the room's frequent device-state updates.
 const MemoizedCopilotSidebar = memo(CopilotSidebar);
-const VoiceChatInput: typeof CopilotChatInput = Object.assign(
-  memo(function VoiceChatInput(props: CopilotChatInputProps) {
-    const originalOnFinish = props.onFinishTranscribeWithAudio;
-    const wrappedOnFinish = useCallback(
-      async (audioBlob: Blob) => {
-        if (!originalOnFinish) return;
-        const wavBlob = await convertAudioBlobToWav(audioBlob);
-        await originalOnFinish(wavBlob);
-      },
-      [originalOnFinish],
-    );
-    return (
-      <CopilotChatInput
-        {...props}
-        onFinishTranscribeWithAudio={originalOnFinish ? wrappedOnFinish : undefined}
-      />
-    );
-  }),
-  CopilotChatInput,
-);
+
 const COPILOT_LABELS = {
   modalHeaderTitle: "家庭助理",
   chatInputPlaceholder: "描述你想安排的設備需求…",
@@ -467,110 +451,9 @@ export default function App() {
   );
 }
 
-export function LightActionCard({ requestId }: { requestId: string }) {
-  const [data, setData] = useState<{status: string; result: string | null; action: {status: string} | null; target: {power?: boolean; brightness_percent?: number; kelvin?: number}} | null>(null);
-  const [offline, setOffline] = useState(false);
-  useEffect(() => {
-    let stopped = false;
-    let timer: ReturnType<typeof setTimeout>;
-    const poll = async () => {
-      try {
-        const result = await json<NonNullable<typeof data>>(`/api/requests/${encodeURIComponent(requestId)}`);
-        if (!stopped) { setData(result); setOffline(false); }
-      } catch { if (!stopped) setOffline(true); }
-      if (!stopped) timer = setTimeout(poll, 2000);
-    };
-    void poll();
-    return () => { stopped = true; clearTimeout(timer); };
-  }, [requestId]);
-  const status = data?.action?.status ?? (data?.status === "error" ? "rejected" : "queued");
-  const labels: Record<string, string> = {queued: "等待處理", dispatched: "正在調整", accepted: "等待設備確認", confirmed: "設備已確認", rejected: "設備拒絕", unknown: "結果未知", superseded: "已被新指令取代", partial: "部分完成"};
-  const target = data?.target;
-  return <div className="proposal-card" aria-live="polite">
-    <strong>客廳燈</strong><p>{offline ? "無法連線，正在重新查詢" : labels[status] ?? "處理中"}</p>
-    {target && <p>{[target.power === undefined ? null : target.power ? "開啟" : "關閉", target.brightness_percent === undefined ? null : `亮度 ${target.brightness_percent}%`, target.kelvin === undefined ? null : `色溫 ${target.kelvin}K`].filter(Boolean).join(" · ")}</p>}
-    {data?.result && <p>{data.result}</p>}
-  </div>;
-}
-
-export function TVActionCard({
-  summary,
-  home,
-}: {
-  summary?: string;
-  home: Home | null;
-}) {
-  const tv = home?.devices["tv-1"]?.state ?? null;
-  const power = tv?.power ?? false;
-  const muted = tv?.muted ?? false;
-  const playLabel = tv?.playback === "playing" ? "播放中" : tv?.playback === "paused" ? "已暫停" : "已停止";
-  return (
-    <div className="proposal-card" aria-live="polite">
-      <strong>客廳電視</strong>
-      <p>
-        {tv
-          ? power
-            ? `運作中 · ${tv.input} · ${muted ? "靜音" : `音量 ${tv.volume}%`} · ${playLabel}`
-            : "待機中"
-          : "已套用設定"}
-      </p>
-      {summary && <p>{summary}</p>}
-    </div>
-  );
-}
-
-export function CurtainActionCard({
-  summary,
-  home,
-}: {
-  summary?: string;
-  home: Home | null;
-}) {
-  const snap = home?.devices["curtain-1"];
-  const curtain = snap?.state ?? null;
-  const schedulesCount = snap?.schedules?.filter((s) => s.enabled).length ?? 0;
-  return (
-    <div className="proposal-card" aria-live="polite">
-      <strong>客廳窗簾</strong>
-      <p>
-        {curtain
-          ? `目前 ${Math.round(curtain.position)}%（目標 ${Math.round(curtain.target)}%）${schedulesCount > 0 ? ` · 啟用排程 ${schedulesCount} 筆` : ""}`
-          : "已套用設定"}
-      </p>
-      {summary && <p>{summary}</p>}
-    </div>
-  );
-}
-
-export function ProposalCard({ taskId, version, home, submit, busy }: { taskId?: string; version?: number; home: Home | null; submit: (kind: string, payload: Record<string, unknown>) => void; busy: boolean }) {
-  const [task, setTask] = useState<Task | null>(null);
-  const [reviewedVersion, setReviewedVersion] = useState(version);
-  const [editing, setEditing] = useState(false);
-  const [details, setDetails] = useState("");
-  const [maxCost, setMaxCost] = useState<number | null>(null);
-  useEffect(() => { if (!taskId) return; let live = true; const read = () => fetch(`/api/tasks/${encodeURIComponent(taskId)}`).then(r => r.ok ? r.json() : null).then(v => { if (live) setTask(v); }).catch(() => {}); void read(); const timer = window.setInterval(read, 2500); return () => { live = false; clearInterval(timer); }; }, [taskId]);
-  if (!taskId || !task) return <div className="proposal-card">正在讀取已保存的設備計畫…</div>;
-  const current = task.version === reviewedVersion, plan = task.ac_plan ?? task.plan, approvable = current && task.status === "pending" && plan;
-  const payload = { task_id: task.task_id, expected_version: task.version };
-  const editable = current && ["needs_details", "pending", "scheduled"].includes(task.status);
-  const abortable = current && ["starting", "running", "stopping", "unknown"].includes(task.status);
-  const resolvable = current && ["failed", "unknown"].includes(task.status);
-  const formatDate = (value: string) => new Intl.DateTimeFormat("zh-TW", { timeZone: "Asia/Taipei", year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", hour12: false }).format(new Date(value));
-  const time = (value: number | null) => value === null ? "無" : `${String(Math.floor(value / 60)).padStart(2, "0")}:${String(value % 60).padStart(2, "0")}`;
-  const device = devices.find(item => item.id === task.device_id);
-  return <article className="proposal-card">
-    <b>{task.device_id === "ac-1" ? "冷氣計畫" : "洗衣計畫"}</b>
-    <span>{labels[task.status] ?? task.status} · 版本 {task.version}</span>
-    {!current && <><span>計畫已更新，請檢視最新版本。</span><button onClick={() => { setReviewedVersion(task.version); setEditing(false); setMaxCost(null); }}>載入最新版本</button></>}
-    {plan && <><small>{formatDate(task.ac_plan?.constraints.start ?? task.plan!.start)} – {formatDate(task.ac_plan?.constraints.end ?? task.plan!.end)}（台北）</small>
-      {task.ac_plan && <small>目標 {task.ac_plan.constraints.target_c}°C，舒適範圍 {task.ac_plan.constraints.minimum_c}–{task.ac_plan.constraints.maximum_c}°C</small>}
-      {task.constraints && <small>最早 {formatDate(task.constraints.earliest)}；期限 {formatDate(task.constraints.deadline)}；安靜時段 {time(task.constraints.quiet_start)}–{time(task.constraints.quiet_end)}；行程 {task.plan?.program.name}</small>}
-      <small>{plan.tariff.official ? "台電費率增量估算" : "模擬費率估算"} · {plan.energy_kwh.toFixed(3)} kWh · NT$ {plan.cost.toFixed(2)}</small></>}
-    {approvable && <>{task.device_id === "washer-1" && <label>核准費用上限（NT$）<input type="number" min={plan.cost} step="any" value={maxCost ?? plan.cost} onChange={event => setMaxCost(event.target.valueAsNumber)} /></label>}
-      <button disabled={busy || (task.device_id === "washer-1" && maxCost !== null && (!Number.isFinite(maxCost) || maxCost < plan.cost))} onClick={() => submit("approve", { ...payload, ...(task.device_id === "washer-1" ? { max_cost: maxCost ?? plan.cost } : {}) })}>確認計畫</button></>}
-    {editable && <div className="proposal-actions"><button disabled={busy} onClick={() => setEditing(!editing)}>修改計畫</button><button className="secondary-action" disabled={busy} onClick={() => submit("cancel", payload)}>取消計畫</button></div>}
-    {editing && editable && home && device && <><PlanForm key={`${task.task_id}:${task.version}`} device={device} home={home} task={task} submit={submit} busy={busy} /><label>自然語言補充<textarea value={details} onChange={event => setDetails(event.target.value)} /></label><button disabled={busy || !details.trim()} onClick={() => { submit("details", { ...payload, text: details.trim() }); setDetails(""); }}>送出補充需求</button></>}
-    {abortable && <button className="secondary-action" disabled={busy} onClick={() => { if (window.confirm("送出中止請求？設備回報確認前，任務仍會顯示處理中。")) submit("abort", { ...payload, confirmed: true }); }}>中止設備任務</button>}
-    {resolvable && <button className="secondary-action" disabled={busy} onClick={() => { if (window.confirm("已確認設備安全並要解除異常？")) submit("reset", { ...payload, confirmed: true }); }}>確認狀態並解除異常</button>}
-  </article>;
-}
+export {
+  CurtainActionCard,
+  LightActionCard,
+  ProposalCard,
+  TVActionCard,
+};

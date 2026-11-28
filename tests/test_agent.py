@@ -7,10 +7,12 @@ from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
 
-from smart_home_energy.agent import AgentTools, ProviderUnavailable, run_agent, configured_providers
-from smart_home_energy.config import HemsSettings
-from smart_home_energy.domain import TaskConstraints, WashProgram, Tariff, encode
-from smart_home_energy.repository import Repository
+from smart_home_energy.agents.tools.washer_tools import AgentTools
+from smart_home_energy.agents.runtime import ProviderUnavailable, configured_providers
+from smart_home_energy.agents.specialists.washer_agent import run_agent
+from smart_home_energy.core.config import HemsSettings
+from smart_home_energy.core.domain import TaskConstraints, WashProgram, Tariff, encode
+from smart_home_energy.storage.repository import Repository
 
 
 class FakeModel:

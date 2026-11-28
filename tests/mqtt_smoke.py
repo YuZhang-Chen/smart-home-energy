@@ -8,10 +8,10 @@ import time
 from pathlib import Path
 from threading import Event, Thread
 
-from smart_home_energy.config import Settings
-from smart_home_energy.mqtt_transport import TelemetryClient
-from smart_home_energy.publisher import run
-from smart_home_energy.store import TelemetryStore
+from smart_home_energy.core.config import Settings
+from smart_home_energy.transport.mqtt import TelemetryClient
+from smart_home_energy.transport.publisher import run
+from smart_home_energy.storage.store import TelemetryStore
 
 ROOT = Path(__file__).resolve().parents[1]
 

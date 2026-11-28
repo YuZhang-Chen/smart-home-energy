@@ -26,7 +26,7 @@ LLM 可串接**地端大型語言模型**：以 vLLM 在本機或區域網路伺
 
 目前實作進度、已知缺口與下一階段順序見[進度盤點與後續規劃](docs/PROGRESS_AND_NEXT_STEPS.md)（2026-11-02）。
 
-P1 日夜自動照明規則（不含人體感應）已接入 Controller 背景迴圈、REST API（`GET /api/lighting`）與「偏好設定 › 自動照明」介面；離線量測可執行 `python -m smart_home_energy.research --repeats 10 --output artifacts/research`，產生獨立 JSON／CSV／Markdown 報告；使用方式及驗收見[離線照明規則](docs/OFFLINE_LIGHTING.md)。
+P1 日夜自動照明規則（不含人體感應）已接入 Controller 背景迴圈、REST API（`GET /api/lighting`）與「偏好設定 › 自動照明」介面；離線量測可執行 `python -m smart_home_energy.core.research --repeats 10 --output artifacts/research`，產生獨立 JSON／CSV／Markdown 報告；使用方式及驗收見[離線照明規則](docs/OFFLINE_LIGHTING.md)。
 
 ## 主要設計
 
@@ -35,7 +35,7 @@ P1 日夜自動照明規則（不含人體感應）已接入 Controller 背景�
 | React SPA | 3D 客廳、設備抽屜、CopilotKit 對話、用電、偏好、費率與診斷介面 |
 | FastAPI（`127.0.0.1:8502`） | 同源 REST／AG-UI API、標準 MCP JSON-RPC 2.0 端點（`/api/mcp`）、對話歷史、SQLite 讀取、Runtime SSE 反向代理 |
 | Copilot Runtime（`127.0.0.1:8503`） | `home` Agent discovery、CopilotKit 連線管理與 Python AG-UI Agent 轉接 |
-| SmartHomeMCPServer（`mcp_server.py`） | 官方 `mcp` SDK 協定層，依據 `device_capabilities.json` 強制執行 Role-Scoped Tools 與 Resources 權限邊界 |
+| SmartHomeMCPServer（`agents/mcp/server.py`） | 官方 `mcp` SDK 協定層，依據 `device_capabilities.json` 強制執行 Role-Scoped Tools 與 Resources 權限邊界 |
 | Python 常駐服務 | Main 與 5 個設備 Agent（Washer／AC／Light／TV／Curtain）、需求佇列、核准驗證、MQTT／Matter 命令及設備回報 |
 | SQLite | 任務與版本、請求、訊息、對話工作、可重播 Agent 事件、設備、能耗及稽核紀錄 |
 
@@ -176,25 +176,65 @@ docker rm --force hems-copilot-e2e
 
 ```text
 src/smart_home_energy/
-  api.py                 FastAPI REST、AG-UI SSE、MCP 路由與 Runtime 同源代理
-  mcp_server.py          官方 MCP SDK Server、Role-Scoped Tools／Resources 與 JSON-RPC 2.0 端點
-  agent_roles.py         讀取並驗證 device_capabilities.json 角色與設備權責表
-  assistant_service.py   對話佇列、訊息持久化、AG-UI 重播
-  repository.py          SQLite schema v4、任務版本與持久化事件
-  agent.py               Main Agent、vLLM／Azure 與背景 Agent worker
-  multi_agent.py         共用預算、Main／5 台設備委派與任務去重
-  light_agent.py         Light Agent 照明工具與色溫／亮度解析
-  tv.py / curtain.py     TV Agent 與 Curtain Agent 工具、排程與同源 REST API
-  control.py             請求核准、設備命令確認與背景恢復
-  ac.py / washer.py / bulb.py
-                         虛擬設備、遙測與回報
-  tariffs.py             台電費率、月基準與增量費用
-  device_transport.py / matter_transport.py
-                         MQTT／Matter 共用設備傳輸
-web/src/                 React SPA、CopilotKit、R3F 場景與家庭管理頁面
-web/runtime/server.ts    TypeScript Copilot Runtime 與 Python AgentRunner
-matter/                  Node Matter controller 與 bridge
-tests/                   Python domain、API、MCP、Agent 與傳輸測試
+  agents/                         Google Agent Design Pattern 核心層
+    orchestrator.py               Main Agent 路由、共用預算與 5 台設備多代理協作
+    runtime.py                    vLLM／Azure Provider 轉接與 SharedBudget 控管
+    roles.py                      讀取並驗證 device_capabilities.json 角色權責表
+    tools/
+      washer_tools.py             Washer Agent 工具契約與權限邊界
+      device_tools.py             AC／Washer 子代理共用設備工具
+    specialists/
+      washer_agent.py             Washer Agent session 與背景 worker
+      light_agent.py              Light Agent 照明工具與色溫／亮度解析
+      tv_agent.py                 TV Agent 工具與自然語言控制 session
+      curtain_agent.py            Curtain Agent 工具與排程管理 session
+    mcp/
+      server.py                   官方 MCP SDK Server、Role-Scoped Tools／Resources 與 JSON-RPC 2.0 端點
+  http_api/                       HTTP／AG-UI／ASR 介面層
+    app.py                        FastAPI REST、AG-UI SSE、MCP 路由與 Runtime 同源代理
+    schemas.py                    Pydantic Request／Response 驗證模型
+    agui.py                       對話佇列、訊息持久化與 AG-UI 事件重播
+    asr.py                        語音辨識端點與音訊轉寫
+  control/                        常駐控制器與自動化規則（Execution Boundary）
+    washer_controller.py          洗衣任務核准、設備命令確認與背景恢復
+    ac_controller.py              冷氣任務排程執行與異常對帳
+    bulb_controller.py            燈泡指令派發與回報確認
+    tv_controller.py              電視指令處理與 SQLite 稽核紀錄
+    curtain_controller.py         窗簾控制、排程觸發與稽核紀錄
+    lighting_rules.py / lighting_runner.py
+                                  日夜自動照明規則與背景執行器
+  devices/                        虛擬設備領域模型與模擬服務
+    ac/ (domain.py, service.py)   虛擬冷氣、室溫預測模型與遙測回報
+    washer/ (service.py)          虛擬洗衣機、行程模擬與狀態回報
+    bulb/ (domain.py, service.py) 虛擬燈泡與色溫／亮度轉換
+    tv/ (service.py)              虛擬電視狀態、指令執行與同源 API Router
+    curtain/ (service.py)         虛擬窗簾狀態、排程引擎與同源 API Router
+  storage/                        狀態持久化層（Memory / Durable State）
+    repository.py                 SQLite schema v4、任務版本、對話與持久化事件
+    store.py                      即時遙測快取儲存
+  transport/                      通訊傳輸層（MQTT／Matter）
+    base.py / mqtt.py / matter.py MQTT 與 Matter 共用設備傳輸抽象
+    publisher.py / simulator.py   冷氣遙測模擬與發佈工具
+  core/                           共用設定、領域邏輯、費率與研究工具
+    paths.py / config.py / models.py / domain.py / tariffs.py / defaults.py / service_lock.py / research.py
+  data/                           台電費率、日曆與角色權責靜態 JSON 資料
+
+web/src/                          React 19 + TypeScript + R3F 前端 SPA
+  App.tsx / main.tsx              應用程式入口、頁籤導覽、抽屜與 CopilotSidebar 整合
+  components/
+    assistant/                    對話卡片（ProposalCard／Light／TV／CurtainActionCard）與語音輸入
+    devices/                      設備控制面板（DevicePanel／PlanForm／TVControl／CurtainControl）
+    controls/                     晝夜時間控制列（DayNightControls）
+  scene/                          3D 智慧客廳場景（Scene／OutdoorScene／TVScreen／CurtainPanels）
+  pages/                          系統分頁（EnergyView／SettingsView／DiagnosticsView／useResource）
+  hooks/                          資料輪詢與指令佇列 Hook（useHome／useLighting／useCommands）
+  services/                       API 請求封裝與錯誤處理（api.ts）
+  utils/                          純函式工具與單元測試（dayNight／audioWav）
+  types/                          共用 TypeScript 型別與時間格式化（index.ts）
+  styles/                         全域與窗簾樣式表（style.css／curtain.css）
+web/runtime/server.ts             TypeScript Copilot Runtime 與 Python AgentRunner
+matter/                           Node Matter controller 與 bridge
+tests/                            Python domain、API、MCP、Agent 與傳輸測試
 ```
 
 操作說明與驗收紀錄見 [家庭助理操作](docs/ASSISTANT_UI.md)、[3D 智慧客廳](docs/LIVING_ROOM_3D.md)、[第二階段指南](docs/PHASE2_GUIDE.md) 及 [驗收紀錄](docs/VALIDATION.md)。

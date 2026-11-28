@@ -4,11 +4,11 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
 
-from smart_home_energy.config import HemsSettings
-from smart_home_energy.control import Controller
-from smart_home_energy.domain import TaskConstraints, WashProgram, Tariff, make_plan, utcnow
-from smart_home_energy.repository import Repository
-from smart_home_energy.washer import Washer, DeviceCommand
+from smart_home_energy.core.config import HemsSettings
+from smart_home_energy.control.washer_controller import Controller
+from smart_home_energy.core.domain import TaskConstraints, WashProgram, Tariff, make_plan, utcnow
+from smart_home_energy.storage.repository import Repository
+from smart_home_energy.devices.washer.service import Washer, DeviceCommand
 
 
 class FakeTransport:

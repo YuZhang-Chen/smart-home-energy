@@ -10,23 +10,14 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import AsyncMock, patch
 
-from smart_home_energy.asr import (
-    AsrAuthError,
-    AsrConfig,
-    AsrConfigurationError,
-    AsrInputError,
-    AsrRateLimitError,
-    AsrUpstreamError,
-    MAX_AUDIO_BYTES,
-    transcribe_audio,
-)
+from smart_home_energy.http_api.asr import AsrAuthError, AsrConfig, AsrConfigurationError, AsrInputError, AsrRateLimitError, AsrUpstreamError, MAX_AUDIO_BYTES, transcribe_audio
 
 WEB_AVAILABLE = importlib.util.find_spec("fastapi") is not None
 if WEB_AVAILABLE:
     from fastapi.testclient import TestClient
-    from smart_home_energy.api import create_app
-    from smart_home_energy.config import HemsSettings
-    from smart_home_energy.repository import Repository
+    from smart_home_energy.http_api.app import create_app
+    from smart_home_energy.core.config import HemsSettings
+    from smart_home_energy.storage.repository import Repository
 
 
 class FakeAsyncOpenAI:
@@ -157,7 +148,7 @@ class AsrApiTests(unittest.TestCase):
         )
 
     def test_asr_transcribe_endpoint_success(self):
-        with patch("smart_home_energy.asr.transcribe_audio", new=AsyncMock(return_value="打開客廳窗簾")) as mocked:
+        with patch("smart_home_energy.http_api.asr.transcribe_audio", new=AsyncMock(return_value="打開客廳窗簾")) as mocked:
             response = self.client.post(
                 "/api/asr/transcribe",
                 content=b"webm-audio-data",
@@ -177,7 +168,7 @@ class AsrApiTests(unittest.TestCase):
             (AsrUpstreamError("上游錯誤"), 502),
         ]
         for exc, expected_status in cases:
-            with patch("smart_home_energy.asr.transcribe_audio", new=AsyncMock(side_effect=exc)):
+            with patch("smart_home_energy.http_api.asr.transcribe_audio", new=AsyncMock(side_effect=exc)):
                 response = self.client.post(
                     "/api/asr/transcribe",
                     content=b"audio",

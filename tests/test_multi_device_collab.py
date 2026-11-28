@@ -12,22 +12,17 @@ import unittest
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from smart_home_energy import curtain, tv
-from smart_home_energy.ac import VirtualAC
-from smart_home_energy.bulb import VirtualBulb
-from smart_home_energy.bulb_control import BulbController
-from smart_home_energy.config import HemsSettings
-from smart_home_energy.domain import TAIPEI, utcnow
-from smart_home_energy.light_agent import is_explicit_light_only_request
-from smart_home_energy.multi_agent import (
-    explicit_ac_request,
-    explicit_ac_stop_request,
-    is_explicit_curtain_only_request,
-    is_explicit_tv_only_request,
-    run_household,
-)
-from smart_home_energy.repository import Repository
-from smart_home_energy.washer import Washer
+from smart_home_energy.devices.curtain import service as curtain
+from smart_home_energy.devices.tv import service as tv
+from smart_home_energy.devices.ac.service import VirtualAC
+from smart_home_energy.devices.bulb.service import VirtualBulb
+from smart_home_energy.control.bulb_controller import BulbController
+from smart_home_energy.core.config import HemsSettings
+from smart_home_energy.core.domain import TAIPEI, utcnow
+from smart_home_energy.agents.specialists.light_agent import is_explicit_light_only_request
+from smart_home_energy.agents.orchestrator import explicit_ac_request, explicit_ac_stop_request, is_explicit_curtain_only_request, is_explicit_tv_only_request, run_household
+from smart_home_energy.storage.repository import Repository
+from smart_home_energy.devices.washer.service import Washer
 from test_agent import FakeModel, action
 from test_control import FakeTransport
 

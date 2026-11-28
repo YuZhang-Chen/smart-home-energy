@@ -8,14 +8,14 @@ import sqlite3
 from tempfile import TemporaryDirectory
 import unittest
 
-from smart_home_energy.ac import VirtualAC, ACCommand
-from smart_home_energy.ac_domain import ACConstraints, ACApproval, make_ac_plan, predict, cooling_energy
-from smart_home_energy.ac_control import ACController
-from smart_home_energy.config import HemsSettings
-from smart_home_energy.domain import TAIPEI, TaskConstraints, Tariff, WashProgram, encode, decode, make_plan, utcnow
-from smart_home_energy.multi_agent import run_household
-from smart_home_energy.repository import Repository, Task
-from smart_home_energy.tariffs import configure_tariff, selected_tariff, estimate_incremental_cost, household_estimate
+from smart_home_energy.devices.ac.service import VirtualAC, ACCommand
+from smart_home_energy.devices.ac.domain import ACConstraints, ACApproval, make_ac_plan, predict, cooling_energy
+from smart_home_energy.control.ac_controller import ACController
+from smart_home_energy.core.config import HemsSettings
+from smart_home_energy.core.domain import TAIPEI, TaskConstraints, Tariff, WashProgram, encode, decode, make_plan, utcnow
+from smart_home_energy.agents.orchestrator import run_household
+from smart_home_energy.storage.repository import Repository, Task
+from smart_home_energy.core.tariffs import configure_tariff, selected_tariff, estimate_incremental_cost, household_estimate
 from test_agent import FakeModel, action
 from test_control import FakeTransport
 
@@ -116,7 +116,7 @@ class Phase2Tests(unittest.TestCase):
         # Independently integrate the instantaneous teaching-model power.
         numeric = sum(min(1200, max(100, 100 + 300 * 13 * math.exp(-(i + .5) / 6000))) * .1 for i in range(36000)) / 3_600_000
         self.assertAlmostEqual(a, numeric, places=7)
-        from smart_home_energy.domain import LogicalClock
+        from smart_home_energy.core.domain import LogicalClock
         real = utcnow()
         for speed in (1, 60):
             clock = LogicalClock.create(speed, real)
@@ -194,7 +194,7 @@ class Phase2Tests(unittest.TestCase):
         self.assertEqual(len(self.repo.active_tasks()), 2)
 
     def test_subagent_fallback_preserves_parent_context_and_stays_on_backup(self):
-        from smart_home_energy.agent import ProviderUnavailable
+        from smart_home_energy.agents.runtime import ProviderUnavailable
         self.repo.event("fallback", None, {"root_id": "fallback", "text": "冷氣"})
         event = self.repo.claim_event()
         first = FakeModel([action("get_home_state"), ProviderUnavailable("vllm offline")])
@@ -209,9 +209,9 @@ class Phase2Tests(unittest.TestCase):
         self.assertEqual(len(first.contexts), 2)
 
     def test_ac_impossible_comfort_and_outdated_model_work_cannot_propose(self):
-        from smart_home_energy.ac_domain import validate_ac
-        from smart_home_energy.multi_agent import DeviceTools
-        from smart_home_energy.agent import ProviderUnavailable
+        from smart_home_energy.devices.ac.domain import validate_ac
+        from smart_home_energy.agents.tools.device_tools import DeviceTools
+        from smart_home_energy.agents.runtime import ProviderUnavailable
         p = make_ac_plan(replace(self.c, end=self.c.start + timedelta(minutes=1)), 40, Tariff(), self.clock.clock_id)
         with self.assertRaises(ValueError):
             validate_ac(p, self.clock.now(), self.clock.clock_id)
@@ -222,7 +222,7 @@ class Phase2Tests(unittest.TestCase):
             tools.call("propose_plan", {"plan": encode(task.ac_plan), "expected_version": task.version})
 
     def test_actual_energy_ledger_keeps_partial_run_and_deduplicates_samples(self):
-        from smart_home_energy.ac import ACState
+        from smart_home_energy.devices.ac.service import ACState
         self.tariff("residential", 119.9)
         task = self.repo.create_ac_task(self.c, selected_tariff(self.repo))
         task = self.repo.propose_ac(task.task_id, task.version, make_ac_plan(self.c, 30, task.tariff, self.clock.clock_id))

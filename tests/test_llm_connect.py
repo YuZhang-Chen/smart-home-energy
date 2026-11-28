@@ -5,7 +5,7 @@ import unittest
 
 from dotenv import load_dotenv
 
-from smart_home_energy.agent import configured_providers
+from smart_home_energy.agents.runtime import configured_providers
 
 
 load_dotenv()

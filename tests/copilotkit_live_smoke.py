@@ -18,7 +18,7 @@ from uuid import uuid4
 
 import httpx
 
-from smart_home_energy.repository import Repository
+from smart_home_energy.storage.repository import Repository
 
 
 ROOT = Path(__file__).resolve().parents[1]

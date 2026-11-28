@@ -3,10 +3,10 @@ import json
 import pytest
 from fastapi.testclient import TestClient
 
-from smart_home_energy.api import create_app
-from smart_home_energy.assistant_service import event_stream, queue_run
-from smart_home_energy.config import HemsSettings
-from smart_home_energy.repository import Repository
+from smart_home_energy.http_api.app import create_app
+from smart_home_energy.http_api.agui import event_stream, queue_run
+from smart_home_energy.core.config import HemsSettings
+from smart_home_energy.storage.repository import Repository
 
 
 def input_body(run_id="run-1", message_id="message-1", text="開冷氣"):

@@ -5,10 +5,10 @@ from unittest.mock import Mock, patch
 import paho.mqtt.client as mqtt
 from paho.mqtt.reasoncodes import ReasonCode
 
-from smart_home_energy.config import Settings
-from smart_home_energy.models import Telemetry
-from smart_home_energy.mqtt_transport import TelemetryClient
-from smart_home_energy.store import TelemetryStore
+from smart_home_energy.core.config import Settings
+from smart_home_energy.core.models import Telemetry
+from smart_home_energy.transport.mqtt import TelemetryClient
+from smart_home_energy.storage.store import TelemetryStore
 
 
 def sample(sequence: int = 0, run_id: str = "run-1") -> Telemetry:
@@ -52,7 +52,7 @@ class TransportTests(unittest.TestCase):
         transport = TelemetryClient(Settings("127.0.0.1", 1883, "test/ac"), store)
         message = mqtt.MQTTMessage()
         message.payload = b"not-json"
-        with self.assertLogs("smart_home_energy.mqtt_transport", level="WARNING"):
+        with self.assertLogs("smart_home_energy.transport.mqtt", level="WARNING"):
             transport._on_message(transport.client, None, message)
         self.assertIsNone(store.snapshot().latest)
         item = sample()

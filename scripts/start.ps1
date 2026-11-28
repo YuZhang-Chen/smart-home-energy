@@ -110,7 +110,7 @@ if ($LASTEXITCODE -ne 0) {
 
 $configScript = @'
 import json, os
-from smart_home_energy.config import Settings, HemsSettings
+from smart_home_energy.core.config import Settings, HemsSettings
 settings = Settings.from_env()
 hems = HemsSettings.from_env()
 values = {
@@ -180,16 +180,16 @@ if (-not (Test-TcpPort -HostName $mqttHost -Port $mqttPort)) {
 }
 
 $entries = @(
-    @{ name = 'ac'; executable = $pythonExe; arguments = @('-m', 'smart_home_energy.ac'); directory = $projectRoot },
-    @{ name = 'washer'; executable = $pythonExe; arguments = @('-m', 'smart_home_energy.washer'); directory = $projectRoot },
-    @{ name = 'bulb'; executable = $pythonExe; arguments = @('-m', 'smart_home_energy.bulb'); directory = $projectRoot }
+    @{ name = 'ac'; executable = $pythonExe; arguments = @('-m', 'smart_home_energy.devices.ac.service'); directory = $projectRoot },
+    @{ name = 'washer'; executable = $pythonExe; arguments = @('-m', 'smart_home_energy.devices.washer.service'); directory = $projectRoot },
+    @{ name = 'bulb'; executable = $pythonExe; arguments = @('-m', 'smart_home_energy.devices.bulb.service'); directory = $projectRoot }
 )
 if ($Transport -eq 'matter') {
     $entries += @{ name = 'matter-bridge'; executable = $nodeExe; arguments = @('matter/bridge.mjs'); directory = $projectRoot }
 }
 $entries += @(
-    @{ name = 'control'; executable = $pythonExe; arguments = @('-m', 'smart_home_energy.control'); directory = $projectRoot },
-    @{ name = 'api'; executable = $pythonExe; arguments = @('-m', 'smart_home_energy.api', '--port', [string]$ApiPort); directory = $projectRoot },
+    @{ name = 'control'; executable = $pythonExe; arguments = @('-m', 'smart_home_energy.control.washer_controller'); directory = $projectRoot },
+    @{ name = 'api'; executable = $pythonExe; arguments = @('-m', 'smart_home_energy.http_api.app', '--port', [string]$ApiPort); directory = $projectRoot },
     @{ name = 'copilot-runtime'; executable = $nodeExe; arguments = @('node_modules/tsx/dist/cli.mjs', 'runtime/server.ts'); directory = (Join-Path $projectRoot 'web') }
 )
 

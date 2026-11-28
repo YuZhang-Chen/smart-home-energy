@@ -5,7 +5,7 @@ from pathlib import Path
 import subprocess
 import sys
 
-from smart_home_energy.research import percentile, summarize, run, SCENARIOS
+from smart_home_energy.core.research import percentile, summarize, run, SCENARIOS
 
 
 def test_statistics_and_empty_samples():
@@ -35,7 +35,7 @@ def test_failure_csv_escaping_and_unique_outputs(tmp_path):
 
 def test_cli_offline_default_ten_repetitions(tmp_path):
     code = ('import socket; socket.socket=lambda *a,**k: (_ for _ in ()).throw(RuntimeError("network forbidden")); '
-            'from smart_home_energy.research import main; raise SystemExit(main())')
+            'from smart_home_energy.core.research import main; raise SystemExit(main())')
     env = {**os.environ, "PYTHONPATH": str(Path(__file__).resolve().parents[1] / "src")}
     completed = subprocess.run([sys.executable, "-c", code, "--output", str(tmp_path)], env=env,
                                capture_output=True, text=True, timeout=30)

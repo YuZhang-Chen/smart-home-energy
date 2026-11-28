@@ -12,16 +12,16 @@ from unittest.mock import patch
 WEB_AVAILABLE = importlib.util.find_spec("fastapi") is not None
 if WEB_AVAILABLE:
     from fastapi.testclient import TestClient
-    from smart_home_energy.api import create_app
-from smart_home_energy.ac import VirtualAC
-from smart_home_energy.bulb import VirtualBulb
-from smart_home_energy.bulb_control import BulbController
-from smart_home_energy.ac_control import ACController
-from smart_home_energy.config import HemsSettings
-from smart_home_energy.control import Controller
-from smart_home_energy.domain import utcnow
-from smart_home_energy.repository import Repository
-from smart_home_energy.washer import Washer
+    from smart_home_energy.http_api.app import create_app
+from smart_home_energy.devices.ac.service import VirtualAC
+from smart_home_energy.devices.bulb.service import VirtualBulb
+from smart_home_energy.control.bulb_controller import BulbController
+from smart_home_energy.control.ac_controller import ACController
+from smart_home_energy.core.config import HemsSettings
+from smart_home_energy.control.washer_controller import Controller
+from smart_home_energy.core.domain import utcnow
+from smart_home_energy.storage.repository import Repository
+from smart_home_energy.devices.washer.service import Washer
 from test_control import FakeTransport
 
 
@@ -167,7 +167,7 @@ class ApiTests(unittest.TestCase):
 
     def test_same_origin_curtain_and_tv_endpoints_and_household_agent_integration(self):
         import asyncio
-        from smart_home_energy.multi_agent import run_household
+        from smart_home_energy.agents.orchestrator import run_household
 
         # 1. Same-origin Curtain REST API on 8502 app
         self.assertEqual(self.client.get('/api/curtain/health').status_code, 200)
@@ -195,8 +195,8 @@ class ApiTests(unittest.TestCase):
 
     def test_open_curtain_and_turn_off_light_multi_agent_and_scene_sync(self):
         import asyncio
-        from smart_home_energy import curtain
-        from smart_home_energy.multi_agent import run_household
+        from smart_home_energy.devices.curtain import service as curtain
+        from smart_home_energy.agents.orchestrator import run_household
         from test_agent import FakeModel, action
 
         # Reset curtain to closed (0%) and bulb to ON (100%)
@@ -250,9 +250,9 @@ class ApiTests(unittest.TestCase):
 
     def test_hierarchical_main_agent_delegates_to_llm_tv_and_curtain_agents_with_scope_enforcement(self):
         import asyncio
-        from smart_home_energy.curtain import CurtainTools
-        from smart_home_energy.multi_agent import run_household
-        from smart_home_energy.tv import TVTools
+        from smart_home_energy.agents.specialists.curtain_agent import CurtainTools
+        from smart_home_energy.agents.orchestrator import run_household
+        from smart_home_energy.agents.specialists.tv_agent import TVTools
         from test_agent import FakeModel, action
 
         # 1. Verify strict device scope boundaries on TVTools and CurtainTools

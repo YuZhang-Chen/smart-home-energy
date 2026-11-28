@@ -14,13 +14,13 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from fastapi.testclient import TestClient
 
-from smart_home_energy import curtain
-from smart_home_energy.api import create_app
-from smart_home_energy.config import HemsSettings
-from smart_home_energy.curtain_control import CurtainController
-from smart_home_energy.domain import TAIPEI, LogicalClock, encode
-from smart_home_energy.multi_agent import run_household
-from smart_home_energy.repository import Repository
+from smart_home_energy.devices.curtain import service as curtain
+from smart_home_energy.http_api.app import create_app
+from smart_home_energy.core.config import HemsSettings
+from smart_home_energy.control.curtain_controller import CurtainController
+from smart_home_energy.core.domain import TAIPEI, LogicalClock, encode
+from smart_home_energy.agents.orchestrator import run_household
+from smart_home_energy.storage.repository import Repository
 from test_agent import FakeModel, action
 
 
@@ -239,7 +239,7 @@ class CurtainIntegrationTests(unittest.TestCase):
         self.assertEqual(curtain.list_schedules_data(self.repo), [])
 
     def test_mixed_curtain_and_light_request_is_not_hijacked_by_light_only_shortcut(self):
-        from smart_home_energy.light_agent import is_explicit_light_only_request
+        from smart_home_energy.agents.specialists.light_agent import is_explicit_light_only_request
 
         text = "裡面太暗了開一點窗簾，順便把客廳燈打開調到 60%"
         self.assertFalse(is_explicit_light_only_request(text))

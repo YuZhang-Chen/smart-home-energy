@@ -3,8 +3,8 @@ from tempfile import TemporaryDirectory
 from pathlib import Path
 import unittest
 
-from smart_home_energy.domain import TaskConstraints, WashProgram, Tariff, find_schedule
-from smart_home_energy.repository import Repository
+from smart_home_energy.core.domain import TaskConstraints, WashProgram, Tariff, find_schedule
+from smart_home_energy.storage.repository import Repository
 
 
 class RepositoryTests(unittest.TestCase):
