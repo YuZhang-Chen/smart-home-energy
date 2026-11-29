@@ -153,9 +153,14 @@ export default function App() {
   }, []);
   useRenderTool({
     name: "render_tv_card",
-    parameters: z.object({ device_id: z.string().optional(), summary: z.string().optional() }),
+    parameters: z.object({
+      device_id: z.string().optional(),
+      request_id: z.string().optional(),
+      summary: z.string().optional(),
+    }),
     render: ({ parameters }) => (
       <TVActionCard
+        requestId={parameters.request_id}
         summary={parameters.summary}
         home={renderContext.current.home}
       />
@@ -163,9 +168,14 @@ export default function App() {
   }, []);
   useRenderTool({
     name: "render_curtain_card",
-    parameters: z.object({ device_id: z.string().optional(), summary: z.string().optional() }),
+    parameters: z.object({
+      device_id: z.string().optional(),
+      request_id: z.string().optional(),
+      summary: z.string().optional(),
+    }),
     render: ({ parameters }) => (
       <CurtainActionCard
+        requestId={parameters.request_id}
         summary={parameters.summary}
         home={renderContext.current.home}
       />

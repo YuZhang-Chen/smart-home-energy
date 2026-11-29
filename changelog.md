@@ -2,6 +2,14 @@
 
 記錄各版本的重要變更，最新版本放最上方。格式參考 [Sample CHANGELOG](https://gist.github.com/juampynr/4c18214a8eb554084e21d6e288a18a2c)，使用版本號、日期及 Added／Changed／Fixed 分類；版本 commit 以對應的 `v{版本號}:` 開頭。既有未編版紀錄保留原標題。
 
+## [v1.7.1] - 2026-11-30
+
+- 將智慧窗簾（`curtain-1`）與智慧電視（`tv-1`）升級為獨立虛擬設備、獨立 SQLite、MQTT／Matter Bridge（Endpoint 5、6）雙軌傳輸與回報確認架構，移除 JSON 檔雙寫與寫死 `fresh: True`。
+- 補齊 `GET /api/assistant` 還原 `tv_card`／`curtain_card`，前端動作卡支援輪詢設備確認狀態。
+- 完成 `CHAT-01`（AG-UI SSE 逐訊框獨立游標與無損續接）與 `CHAT-02`（對話完成原子交易與啟動孤兒恢復防 `409 busy`），SQLite 升級至 v5，並更新 `README.md` 與 `scripts/start.ps1`。
+
+---
+
 ## [資料夾重構] - 2026-11-29
 
 - 後端 `src/smart_home_energy/` 重組為 `agents/`、`http_api/`、`control/`、`devices/`、`storage/`、`transport/`、`core/` 七層子套件，拆解模組並移除舊頂層 `.py`。

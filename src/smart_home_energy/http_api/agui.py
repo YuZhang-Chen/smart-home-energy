@@ -1,15 +1,15 @@
-"""Durable single-household conversation and AG-UI event serialization."""
+"""Durable single-household conversation, per-frame AG-UI cursor expansion (CHAT-01), and SSE replay."""
 from __future__ import annotations
 
+import json
 import re
 import time
-import json
-from typing import Iterator
+from typing import Any, Iterator
 
-from smart_home_energy.core.domain import encode, utcnow
 from smart_home_energy.storage.repository import Repository
 
 THREAD_ID = "home"
+CARD_KINDS = {"task_card", "light_card", "tv_card", "curtain_card"}
 
 
 def input_text(body: dict) -> tuple[str, str, str]:
@@ -36,61 +36,165 @@ def input_text(body: dict) -> tuple[str, str, str]:
     return thread_id, run_id, message_id
 
 
-def agui_event(payload: dict, thread_id: str, run_id: str):
-    from ag_ui.core import (EventType, PROTOCOL_VERSION, CustomEvent, RunErrorEvent,
-                            RunFinishedEvent, RunStartedEvent, TextMessageContentEvent,
-                            TextMessageEndEvent, TextMessageStartEvent, ToolCallArgsEvent,
-                            ToolCallEndEvent, ToolCallResultEvent, ToolCallStartEvent)
+def card_descriptor(payload: dict[str, Any]) -> dict[str, str]:
+    """Build canonical tool-call metadata for any persisted assistant card payload."""
+    kind = str(payload.get("kind") or "")
+    tool_id = str(payload["tool_call_id"])
+    if kind == "task_card":
+        return {
+            "kind": kind,
+            "tool_call_id": tool_id,
+            "tool_name": "render_task_card",
+            "arguments": json.dumps(
+                {"task_id": payload["task_id"], "version": payload["version"], "device_id": payload["device_id"]},
+                separators=(",", ":"),
+            ),
+            "tool_content": "此為資料庫中已保存的設備計畫；執行仍須依核准卡片操作。",
+        }
+    if kind == "light_card":
+        return {
+            "kind": kind,
+            "tool_call_id": tool_id,
+            "tool_name": "render_light_card",
+            "arguments": json.dumps({"request_id": payload["request_id"]}, separators=(",", ":")),
+            "tool_content": "燈泡動作狀態以設備回報為準。",
+        }
+    if kind == "tv_card":
+        args_obj: dict[str, Any] = {
+            "device_id": payload.get("device_id", "tv-1"),
+            "summary": payload.get("summary", ""),
+        }
+        if payload.get("request_id"):
+            args_obj["request_id"] = payload["request_id"]
+        return {
+            "kind": kind,
+            "tool_call_id": tool_id,
+            "tool_name": "render_tv_card",
+            "arguments": json.dumps(args_obj, separators=(",", ":")),
+            "tool_content": "電視動作狀態以設備回報為準。",
+        }
+    if kind == "curtain_card":
+        args_obj = {
+            "device_id": payload.get("device_id", "curtain-1"),
+            "summary": payload.get("summary", ""),
+        }
+        if payload.get("request_id"):
+            args_obj["request_id"] = payload["request_id"]
+        return {
+            "kind": kind,
+            "tool_call_id": tool_id,
+            "tool_name": "render_curtain_card",
+            "arguments": json.dumps(args_obj, separators=(",", ":")),
+            "tool_content": "窗簾狀態與排程以設備回報為準。",
+        }
+    raise ValueError(f"未知的卡片類型：{kind}")
+
+
+def expand_for_storage(payload: dict[str, Any]) -> list[dict[str, Any]]:
+    """Expand multi-frame card payloads into individual stored frames so each SSE frame gets a unique cursor (CHAT-01)."""
     kind = payload.get("kind")
+    if kind in CARD_KINDS:
+        desc = card_descriptor(payload)
+        return [
+            {
+                "kind": "tool_call_start",
+                "tool_call_id": desc["tool_call_id"],
+                "tool_name": desc["tool_name"],
+                "_card": payload,
+            },
+            {
+                "kind": "tool_call_args",
+                "tool_call_id": desc["tool_call_id"],
+                "delta": desc["arguments"],
+            },
+            {
+                "kind": "tool_call_end",
+                "tool_call_id": desc["tool_call_id"],
+            },
+            {
+                "kind": "tool_call_result",
+                "tool_call_id": desc["tool_call_id"],
+                "content": desc["tool_content"],
+            },
+        ]
+    return [payload]
+
+
+def extract_cards_from_events(events: list[dict[str, Any]]) -> list[dict[str, str]]:
+    """Extract canonical card descriptors from persisted events (supports both per-frame and legacy rows)."""
+    descriptors: list[dict[str, str]] = []
+    seen_ids: set[str] = set()
+    for row in events:
+        payload = row.get("payload") if isinstance(row, dict) else None
+        if not isinstance(payload, dict):
+            continue
+        card_payload = payload.get("_card") if payload.get("kind") == "tool_call_start" else payload
+        if isinstance(card_payload, dict) and card_payload.get("kind") in CARD_KINDS:
+            desc = card_descriptor(card_payload)
+            if desc["tool_call_id"] not in seen_ids:
+                seen_ids.add(desc["tool_call_id"])
+                descriptors.append(desc)
+    return descriptors
+
+
+def agui_event(payload: dict, thread_id: str, run_id: str):
+    from ag_ui.core import (
+        EventType, PROTOCOL_VERSION, CustomEvent, RunErrorEvent,
+        RunFinishedEvent, RunStartedEvent, TextMessageContentEvent,
+        TextMessageEndEvent, TextMessageStartEvent, ToolCallArgsEvent,
+        ToolCallEndEvent, ToolCallResultEvent, ToolCallStartEvent,
+    )
+    kind = payload.get("kind")
+    message_id = f"assistant:{run_id}"
     if kind == "started":
         return RunStartedEvent(type=EventType.RUN_STARTED, thread_id=thread_id, run_id=run_id, protocol_version=PROTOCOL_VERSION)
     if kind == "progress":
         return CustomEvent(type=EventType.CUSTOM, name="assistant_progress", value={"text": payload.get("text", "正在處理需求")})
     if kind == "finished":
-        message_id = f"assistant:{run_id}"
         return TextMessageStartEvent(type=EventType.TEXT_MESSAGE_START, message_id=message_id, role="assistant")
     if kind == "content":
-        return TextMessageContentEvent(type=EventType.TEXT_MESSAGE_CONTENT, message_id=f"assistant:{run_id}", delta=payload.get("text", ""))
+        return TextMessageContentEvent(type=EventType.TEXT_MESSAGE_CONTENT, message_id=message_id, delta=payload.get("text", ""))
     if kind == "message_end":
-        return TextMessageEndEvent(type=EventType.TEXT_MESSAGE_END, message_id=f"assistant:{run_id}")
+        return TextMessageEndEvent(type=EventType.TEXT_MESSAGE_END, message_id=message_id)
     if kind == "error":
         return RunErrorEvent(type=EventType.RUN_ERROR, message=payload.get("text", "家庭助理工作未完成"), code="agent_failed")
-    if kind == "task_card":
+    # Per-frame stored tool events (CHAT-01)
+    if kind == "tool_call_start":
+        return ToolCallStartEvent(
+            type=EventType.TOOL_CALL_START,
+            tool_call_id=payload["tool_call_id"],
+            tool_call_name=payload["tool_name"],
+            parent_message_id=message_id,
+        )
+    if kind == "tool_call_args":
+        return ToolCallArgsEvent(
+            type=EventType.TOOL_CALL_ARGS,
+            tool_call_id=payload["tool_call_id"],
+            delta=payload["delta"],
+        )
+    if kind == "tool_call_end":
+        return ToolCallEndEvent(
+            type=EventType.TOOL_CALL_END,
+            tool_call_id=payload["tool_call_id"],
+        )
+    if kind == "tool_call_result":
         tool_id = payload["tool_call_id"]
-        message_id = f"assistant:{run_id}"
-        args = json.dumps({"task_id": payload["task_id"], "version": payload["version"], "device_id": payload["device_id"]}, separators=(",", ":"))
+        return ToolCallResultEvent(
+            type=EventType.TOOL_CALL_RESULT,
+            message_id=f"tool:{tool_id}",
+            tool_call_id=tool_id,
+            content=payload["content"],
+            role="tool",
+        )
+    # Backward-compatible expansion for legacy composite card rows
+    if kind in CARD_KINDS:
+        desc = card_descriptor(payload)
+        tool_id = desc["tool_call_id"]
         return [
-            ToolCallStartEvent(type=EventType.TOOL_CALL_START, tool_call_id=tool_id, tool_call_name="render_task_card", parent_message_id=message_id),
-            ToolCallArgsEvent(type=EventType.TOOL_CALL_ARGS, tool_call_id=tool_id, delta=args),
+            ToolCallStartEvent(type=EventType.TOOL_CALL_START, tool_call_id=tool_id, tool_call_name=desc["tool_name"], parent_message_id=message_id),
+            ToolCallArgsEvent(type=EventType.TOOL_CALL_ARGS, tool_call_id=tool_id, delta=desc["arguments"]),
             ToolCallEndEvent(type=EventType.TOOL_CALL_END, tool_call_id=tool_id),
-            ToolCallResultEvent(type=EventType.TOOL_CALL_RESULT, message_id=f"tool:{tool_id}", tool_call_id=tool_id, content="此為資料庫中已保存的設備計畫；執行仍須依核准卡片操作。", role="tool"),
-        ]
-    if kind == "light_card":
-        tool_id = payload["tool_call_id"]
-        args = json.dumps({"request_id": payload["request_id"]}, separators=(",", ":"))
-        return [
-            ToolCallStartEvent(type=EventType.TOOL_CALL_START, tool_call_id=tool_id, tool_call_name="render_light_card", parent_message_id=f"assistant:{run_id}"),
-            ToolCallArgsEvent(type=EventType.TOOL_CALL_ARGS, tool_call_id=tool_id, delta=args),
-            ToolCallEndEvent(type=EventType.TOOL_CALL_END, tool_call_id=tool_id),
-            ToolCallResultEvent(type=EventType.TOOL_CALL_RESULT, message_id=f"tool:{tool_id}", tool_call_id=tool_id, content="燈泡動作狀態以設備回報為準。", role="tool"),
-        ]
-    if kind == "tv_card":
-        tool_id = payload["tool_call_id"]
-        args = json.dumps({"device_id": payload.get("device_id", "tv-1"), "summary": payload.get("summary", "")}, separators=(",", ":"))
-        return [
-            ToolCallStartEvent(type=EventType.TOOL_CALL_START, tool_call_id=tool_id, tool_call_name="render_tv_card", parent_message_id=f"assistant:{run_id}"),
-            ToolCallArgsEvent(type=EventType.TOOL_CALL_ARGS, tool_call_id=tool_id, delta=args),
-            ToolCallEndEvent(type=EventType.TOOL_CALL_END, tool_call_id=tool_id),
-            ToolCallResultEvent(type=EventType.TOOL_CALL_RESULT, message_id=f"tool:{tool_id}", tool_call_id=tool_id, content="電視動作狀態以設備回報為準。", role="tool"),
-        ]
-    if kind == "curtain_card":
-        tool_id = payload["tool_call_id"]
-        args = json.dumps({"device_id": payload.get("device_id", "curtain-1"), "summary": payload.get("summary", "")}, separators=(",", ":"))
-        return [
-            ToolCallStartEvent(type=EventType.TOOL_CALL_START, tool_call_id=tool_id, tool_call_name="render_curtain_card", parent_message_id=f"assistant:{run_id}"),
-            ToolCallArgsEvent(type=EventType.TOOL_CALL_ARGS, tool_call_id=tool_id, delta=args),
-            ToolCallEndEvent(type=EventType.TOOL_CALL_END, tool_call_id=tool_id),
-            ToolCallResultEvent(type=EventType.TOOL_CALL_RESULT, message_id=f"tool:{tool_id}", tool_call_id=tool_id, content="窗簾狀態與排程以設備回報為準。", role="tool"),
+            ToolCallResultEvent(type=EventType.TOOL_CALL_RESULT, message_id=f"tool:{tool_id}", tool_call_id=tool_id, content=desc["tool_content"], role="tool"),
         ]
     if kind == "done":
         return RunFinishedEvent(type=EventType.RUN_FINISHED, thread_id=thread_id, run_id=run_id)
@@ -117,8 +221,6 @@ def event_stream(repo: Repository, run_id: str, after: int = 0) -> Iterator[str]
             for frame in frames:
                 yield f"id: {cursor}\n{encoder.encode(frame)}"
         if run["status"] in {"completed", "needs_details", "partial_success", "failed"} and not rows:
-            # A completed run can be reconnected from the beginning: persisted events are
-            # authoritative, and this terminal marker handles upgrades of older run rows.
             if not repo.assistant_events(run_id, cursor):
                 yield ": keep-alive\n\n"
                 return
@@ -153,8 +255,6 @@ def queue_run(repo: Repository, body: dict) -> tuple[str, bool]:
             raise ValueError("相同識別碼的訊息內容不一致")
         return previous["id"], False
     with repo.transaction():
-        active = repo.active_task("ac-1") or repo.active_task("washer-1")
-        # One conversational job at a time, while device tasks can continue in background.
         with repo.transaction() as db:
             busy = db.execute("SELECT id FROM assistant_runs WHERE status IN ('pending','running') LIMIT 1").fetchone()
         if busy:

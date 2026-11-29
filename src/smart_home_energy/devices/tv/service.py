@@ -1,79 +1,129 @@
-"""Virtual TV control API, SQLite operation logging, and natural-language command parser."""
+"""Persistent virtual smart TV service, NL command parser, and queued compat router."""
 
-from dataclasses import dataclass
+from __future__ import annotations
+
+from dataclasses import replace
 from datetime import datetime
-import inspect
-import json
-from pathlib import Path
+import logging
+import os
 import re
-from threading import RLock
-from typing import Any, Literal
+import time
+from typing import Any
 from uuid import uuid4
 
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, Field
 
-from smart_home_energy.core.domain import TAIPEI, aware, utcnow
-
-lock = RLock()
-from smart_home_energy.core.paths import PROJECT_ROOT
-DATA_FILE = PROJECT_ROOT / "artifacts" / "runtime" / "tv_state.json"
-
-InputSource = Literal["HDMI1", "HDMI2", "HDMI3", "HDMI4"]
-PlaybackState = Literal["playing", "paused", "stopped"]
-
-
-@dataclass(frozen=True)
-class TVDeviceState:
-    device_id: str
-    power: bool
-    volume: int
-    muted: bool
-    input: str
-    playback: str
-    updated_at: str
-    observed_at: datetime
-    logical_at: datetime
+from smart_home_energy.core.config import HemsSettings, Settings
+from smart_home_energy.core.domain import TAIPEI, aware, decode, encode, utcnow
+from smart_home_energy.core.service_lock import service_lock
+from smart_home_energy.devices.tv.domain import (
+    INPUT_SOURCES,
+    PLAYBACK_STATES,
+    TV_ID,
+    InputSource,
+    PlaybackState,
+    TVCommand,
+    TVResult,
+    TVState,
+    fresh,
+)
+from smart_home_energy.devices.washer.service import WasherTransport
+from smart_home_energy.storage.repository import Repository
 
 
-@dataclass(frozen=True)
-class TVCommand:
-    command_id: str
-    device_id: str
-    action: str
-    power: bool | None
-    volume: int | None
-    muted: bool | None
-    input: str | None
-    playback: str | None
-    source: str
-    authorization_ref: str
-    logical_at: datetime
+class VirtualTV:
+    """Persistent virtual smart TV; its MQTT/Matter reported state is the source of truth."""
 
+    def __init__(self, repo: Repository, real: datetime | None = None):
+        self.repo = repo
+        real = aware(real or utcnow())
+        previous = repo.meta("tv_state")
+        if previous:
+            state = decode(TVState, previous)
+            self.state = replace(
+                state,
+                boot_id=uuid4().hex,
+                sequence=0,
+                observed_at=real,
+            )
+        else:
+            self.state = TVState(uuid4().hex, 0, real)
+        with repo.transaction():
+            repo.set_meta("tv_state", self.state)
 
-@dataclass(frozen=True)
-class TVCommandResult:
-    command_id: str
-    device_id: str
-    accepted: bool
-    message: str
-    power: bool
-    volume: int
-    muted: bool
-    input: str
-    playback: str
-    observed_at: datetime
+    def tick(self, real: datetime | None = None) -> TVState:
+        real = aware(real or utcnow())
+        with self.repo.transaction():
+            state = replace(self.state, sequence=self.state.sequence + 1, observed_at=real)
+            self.state = state
+            self.repo.set_meta("tv_state", state)
+            return state
 
-
-state: dict[str, object] = {
-    "device_id": "tv-1",
-    "power": False,
-    "volume": 25,
-    "muted": False,
-    "input": "HDMI1",
-    "playback": "stopped",
-    "updated_at": datetime.now().astimezone().isoformat(),
-}
+    def handle(self, command: TVCommand, real: datetime | None = None) -> TVResult:
+        real = aware(real or utcnow())
+        with self.repo.transaction():
+            previous = self.repo.meta("tv_command:" + command.command_id)
+            if previous:
+                if previous["command"] == encode(command):
+                    return decode(TVResult, previous["result"])
+                return TVResult(
+                    command.command_id,
+                    command.action_id,
+                    False,
+                    "命令識別碼已用於其他內容",
+                    self.state.boot_id,
+                    self.state.state_version,
+                )
+            self.tick(real)
+            try:
+                if command.expires_at <= real or command.expected_boot != self.state.boot_id:
+                    raise ValueError("命令過期或設備已重新啟動")
+                if command.action == "set":
+                    if command.expected_state_version != self.state.state_version or command.generation < self.state.generation:
+                        raise ValueError("電視設定已更新，舊命令不可覆蓋")
+                    power = self.state.power if command.power is None else command.power
+                    volume = self.state.volume if command.volume is None else command.volume
+                    muted = self.state.muted if command.muted is None else command.muted
+                    if command.volume is not None and command.muted is None:
+                        muted = False
+                    input_source = self.state.input if command.input is None else command.input
+                    playback = self.state.playback if command.playback is None else command.playback
+                    if not power:
+                        playback = "stopped"
+                    self.state = replace(
+                        self.state,
+                        power=power,
+                        volume=volume,
+                        muted=muted,
+                        input=input_source,
+                        playback=playback,
+                        state_version=self.state.state_version + 1,
+                        generation=command.generation,
+                        last_command_id=command.command_id,
+                        action_id=command.action_id,
+                        fault=None,
+                    )
+                    self.repo.set_meta("tv_state", self.state)
+                result = TVResult(
+                    command.command_id,
+                    command.action_id,
+                    True,
+                    "已受理；請以狀態確認",
+                    self.state.boot_id,
+                    self.state.state_version,
+                )
+            except ValueError as error:
+                result = TVResult(
+                    command.command_id,
+                    command.action_id,
+                    False,
+                    str(error),
+                    self.state.boot_id,
+                    self.state.state_version,
+                )
+            self.repo.set_meta("tv_command:" + command.command_id, {"command": encode(command), "result": encode(result)})
+            return result
 
 
 def _logical_now(repo: Any, real: datetime | None = None) -> datetime:
@@ -83,340 +133,94 @@ def _logical_now(repo: Any, real: datetime | None = None) -> datetime:
     return now_real.astimezone(TAIPEI)
 
 
-def _sync_device_to_repo(repo: Any, real: datetime | None = None) -> None:
+def get_status(repo: Any = None) -> dict[str, Any] | None:
+    """Return latest reported TV state from SQLite."""
     if repo is None:
-        return
-    now_real = aware(real or utcnow())
-    logical = _logical_now(repo, now_real)
-    snapshot = TVDeviceState(
-        device_id="tv-1",
-        power=bool(state["power"]),
-        volume=int(state["volume"]),
-        muted=bool(state["muted"]),
-        input=str(state["input"]),
-        playback=str(state["playback"]),
-        updated_at=str(state["updated_at"]),
-        observed_at=now_real,
-        logical_at=logical,
-    )
-    repo.save_device(snapshot)
+        return None
+    return repo.device(TV_ID)
 
 
-def _record_command_and_audit(
-    repo: Any,
-    *,
-    action: str,
-    audit_kind: str,
-    source: str,
-    authorization_ref: str,
-    before: dict[str, Any],
-    after: dict[str, Any],
-    message: str,
-    power: bool | None = None,
-    volume: int | None = None,
-    muted: bool | None = None,
-    input_source: str | None = None,
-    playback: str | None = None,
-    real: datetime | None = None,
-) -> None:
-    if repo is None:
-        return
-    now_real = aware(real or utcnow())
-    logical = _logical_now(repo, now_real)
-    cmd = TVCommand(
-        command_id=uuid4().hex,
-        device_id="tv-1",
-        action=action,
-        power=power,
-        volume=volume,
-        muted=muted,
-        input=input_source,
-        playback=playback,
-        source=source,
-        authorization_ref=authorization_ref,
-        logical_at=logical,
-    )
-    repo.save_command(cmd)
-    res = TVCommandResult(
-        command_id=cmd.command_id,
-        device_id="tv-1",
-        accepted=True,
-        message=message,
-        power=bool(after["power"]),
-        volume=int(after["volume"]),
-        muted=bool(after["muted"]),
-        input=str(after["input"]),
-        playback=str(after["playback"]),
-        observed_at=now_real,
-    )
-    repo.command_result(res)
-    audit_payload = {
-        "device_id": "tv-1",
-        "command_id": cmd.command_id,
-        "action": action,
-        "source": source,
-        "authorization_ref": authorization_ref,
-        "logical_at": logical.isoformat(),
-        "before": {
-            "power": bool(before["power"]),
-            "volume": int(before["volume"]),
-            "muted": bool(before["muted"]),
-            "input": str(before["input"]),
-            "playback": str(before["playback"]),
-        },
-        "after": {
-            "power": bool(after["power"]),
-            "volume": int(after["volume"]),
-            "muted": bool(after["muted"]),
-            "input": str(after["input"]),
-            "playback": str(after["playback"]),
-        },
-        "message": message,
-    }
-    repo.audit(audit_kind, audit_payload)
-
-
-def _load_state_unlocked(repo: Any = None) -> None:
-    file_raw: dict[str, Any] | None = None
-    if DATA_FILE.exists():
-        try:
-            parsed = json.loads(DATA_FILE.read_text(encoding="utf-8"))
-            if isinstance(parsed, dict):
-                file_raw = parsed
-        except (OSError, ValueError, TypeError):
-            file_raw = None
-
-    repo_raw: dict[str, Any] | None = None
-    if repo is not None:
-        try:
-            saved = repo.device("tv-1")
-            if isinstance(saved, dict):
-                repo_raw = saved
-        except Exception:
-            repo_raw = None
-
-    chosen = file_raw
-    if repo_raw is not None:
-        if file_raw is None or str(repo_raw.get("updated_at", "")) >= str(file_raw.get("updated_at", "")):
-            chosen = repo_raw
-
-    if chosen is not None:
-        for key in ("power", "volume", "muted", "input", "playback", "updated_at"):
-            if key in chosen:
-                state[key] = chosen[key]
-
-
-def _save_state_unlocked() -> None:
+def is_fresh_in_repo(repo: Any, real: datetime | None = None) -> tuple[dict[str, Any] | None, bool]:
+    data = repo.device(TV_ID) if repo is not None else None
+    if not data:
+        return None, False
     try:
-        DATA_FILE.parent.mkdir(parents=True, exist_ok=True)
-        temp = DATA_FILE.with_name(DATA_FILE.name + ".tmp")
-        temp.write_text(json.dumps(state, ensure_ascii=False), encoding="utf-8")
-        temp.replace(DATA_FILE)
-    except OSError:
-        pass
+        state = decode(TVState, data)
+    except (ValueError, TypeError, KeyError):
+        return data, False
+    return data, fresh(state, aware(real or utcnow()))
 
 
-def get_status(repo: Any = None) -> dict[str, object]:
-    with lock:
-        _load_state_unlocked(repo=repo)
-        if repo is not None and repo.device("tv-1") is None:
-            _sync_device_to_repo(repo)
-        return dict(state)
-
-
-def update_tv(
-    *,
-    power: bool | None = None,
-    volume: int | None = None,
-    muted: bool | None = None,
-    input_source: InputSource | None = None,
-    playback: PlaybackState | None = None,
-    repo: Any = None,
-    source: str = "api",
-    authorization_ref: str = "direct",
-    action_name: str = "tv_control",
-    real: datetime | None = None,
-    record_log: bool = True,
-) -> dict[str, object]:
-    with lock:
-        _load_state_unlocked(repo=repo)
-        before = dict(state)
-        if power is not None:
-            state["power"] = bool(power)
-            if not state["power"]:
-                state["playback"] = "stopped"
-        if volume is not None:
-            state["volume"] = max(0, min(100, int(volume)))
-            if muted is None:
-                state["muted"] = False
-        if muted is not None:
-            state["muted"] = bool(muted)
-        if input_source is not None:
-            if input_source not in {"HDMI1", "HDMI2", "HDMI3", "HDMI4"}:
-                raise ValueError("訊號來源僅支援 HDMI1 至 HDMI4")
-            state["input"] = input_source
-        if playback is not None:
-            if playback not in {"playing", "paused", "stopped"}:
-                raise ValueError("播放狀態僅支援 playing、paused、stopped")
-            state["playback"] = playback
-        now_real = aware(real or utcnow())
-        state["updated_at"] = now_real.astimezone(TAIPEI).isoformat()
-        after = dict(state)
-        _save_state_unlocked()
-        if repo is not None:
-            _sync_device_to_repo(repo, real=now_real)
-            if record_log:
-                _record_command_and_audit(
-                    repo,
-                    action=action_name,
-                    audit_kind="tv_control",
-                    source=source,
-                    authorization_ref=authorization_ref,
-                    before=before,
-                    after=after,
-                    message=f"電視狀態更新：power={after['power']} input={after['input']} volume={after['volume']} muted={after['muted']} playback={after['playback']}",
-                    power=power,
-                    volume=int(volume) if volume is not None else None,
-                    muted=muted,
-                    input_source=input_source,
-                    playback=playback,
-                    real=now_real,
-                )
-        return after
-
-
-def execute_command(
-    command: str,
-    *,
-    repo: Any = None,
-    source: str = "agent",
-    authorization_ref: str = "direct",
-    real: datetime | None = None,
-) -> dict[str, object]:
+def parse_tv_command(command: str, current: dict[str, Any] | None = None) -> dict[str, Any]:
+    """Parse deterministic TV natural-language command into target fields or status query."""
     text = command.strip()
     if not text:
         raise ValueError("請輸入電視控制指令")
     normalized = text.lower()
-    actions: list[str] = []
+    cur_power = bool((current or {}).get("power", False))
+    cur_volume = int((current or {}).get("volume", 25))
 
-    with lock:
-        _load_state_unlocked(repo=repo)
-        before = dict(state)
-        if re.search(r"關閉電視|關掉電視|電視關機|關電視|關機|turn\s*off", normalized):
-            updated = update_tv(
-                power=False,
-                repo=repo,
-                source=source,
-                authorization_ref=authorization_ref,
-                action_name="tv_command",
-                real=real,
-            )
-            return {
-                "status": updated,
-                "message": "已關閉客廳電視，進入待機狀態。",
-            }
+    if re.search(r"關閉電視|關掉電視|電視關機|關電視|關機|turn\s*off", normalized):
+        return {"query_only": False, "power": False}
 
-        if re.search(r"打開電視|開啟電視|電視開機|開電視|開機|turn\s*on", normalized):
-            update_tv(power=True, repo=repo, record_log=False, real=real)
-            actions.append("開啟電視")
+    target: dict[str, Any] = {"query_only": False}
+    if re.search(r"打開電視|開啟電視|電視開機|開電視|開機|turn\s*on", normalized):
+        target["power"] = True
 
-        hdmi_match = re.search(r"hdmi\s*[-_#]?\s*([1-4])", normalized, re.I) or re.search(
-            r"切換(?:到|至)?\s*(?:訊號源|輸入源|hdmi)?\s*([1-4])", normalized, re.I
-        )
-        if hdmi_match:
-            source_name = f"HDMI{hdmi_match.group(1)}"
-            if not state["power"]:
-                update_tv(power=True, repo=repo, record_log=False, real=real)
-                actions.append("開啟電視")
-            update_tv(input_source=source_name, repo=repo, record_log=False, real=real)  # type: ignore[arg-type]
-            actions.append(f"切換至 {source_name}")
+    hdmi_match = re.search(r"hdmi\s*[-_#]?\s*([1-4])", normalized, re.I) or re.search(
+        r"切換(?:到|至)?\s*(?:訊號源|輸入源|hdmi)?\s*([1-4])", normalized, re.I
+    )
+    if hdmi_match:
+        target["input"] = f"HDMI{hdmi_match.group(1)}"
+        if not cur_power:
+            target["power"] = True
 
-        # Strip out HDMI numbers before checking volume numbers.
-        volume_text = re.sub(r"hdmi\s*[-_#]?\s*[1-4]", " ", normalized, flags=re.I)
-        if re.search(r"音量|聲音|大小聲|調大|調小|調到|調至|設為|設成", volume_text):
-            vol_match = re.search(r"(?<!\d)(\d{1,3})(?!\d)", volume_text)
-            if vol_match:
-                vol = int(vol_match.group(1))
-                if not 0 <= vol <= 100:
-                    raise ValueError("電視音量範圍為 0～100")
-                if not state["power"]:
-                    update_tv(power=True, repo=repo, record_log=False, real=real)
-                    actions.append("開啟電視")
-                update_tv(volume=vol, muted=False, repo=repo, record_log=False, real=real)
-                actions.append(f"音量調整至 {vol}%")
-            elif re.search(r"大聲一點|調大|增加音量|音量調高", volume_text):
-                if not state["power"]:
-                    update_tv(power=True, repo=repo, record_log=False, real=real)
-                    actions.append("開啟電視")
-                next_vol = min(100, int(state["volume"]) + 5)
-                update_tv(volume=next_vol, muted=False, repo=repo, record_log=False, real=real)
-                actions.append(f"音量調高至 {next_vol}%")
-            elif re.search(r"小聲一點|調小|降低音量|音量調低", volume_text):
-                if not state["power"]:
-                    update_tv(power=True, repo=repo, record_log=False, real=real)
-                    actions.append("開啟電視")
-                next_vol = max(0, int(state["volume"]) - 5)
-                update_tv(volume=next_vol, muted=False, repo=repo, record_log=False, real=real)
-                actions.append(f"音量調低至 {next_vol}%")
+    volume_text = re.sub(r"hdmi\s*[-_#]?\s*[1-4]", " ", normalized, flags=re.I)
+    if re.search(r"音量|聲音|大小聲|調大|調小|調到|調至|設為|設成", volume_text):
+        vol_match = re.search(r"(?<!\d)(\d{1,3})(?!\d)", volume_text)
+        if vol_match:
+            vol = int(vol_match.group(1))
+            if not 0 <= vol <= 100:
+                raise ValueError("電視音量範圍為 0～100")
+            target["volume"] = vol
+            target["muted"] = False
+            if not cur_power:
+                target["power"] = True
+        elif re.search(r"大聲一點|調大|增加音量|音量調高", volume_text):
+            target["volume"] = min(100, cur_volume + 5)
+            target["muted"] = False
+            if not cur_power:
+                target["power"] = True
+        elif re.search(r"小聲一點|調小|降低音量|音量調低", volume_text):
+            target["volume"] = max(0, cur_volume - 5)
+            target["muted"] = False
+            if not cur_power:
+                target["power"] = True
 
-        if re.search(r"取消靜音|解除靜音|打開聲音|開啟聲音", normalized):
-            update_tv(muted=False, repo=repo, record_log=False, real=real)
-            actions.append("解除靜音")
-        elif re.search(r"靜音|閉嘴|關聲音", normalized):
-            update_tv(muted=True, repo=repo, record_log=False, real=real)
-            actions.append("開啟靜音")
+    if re.search(r"取消靜音|解除靜音|打開聲音|開啟聲音", normalized):
+        target["muted"] = False
+    elif re.search(r"靜音|閉嘴|關聲音", normalized):
+        target["muted"] = True
 
-        if re.search(r"暫停播放|暫停", normalized):
-            if not state["power"]:
-                raise ValueError("請先開啟電視，再控制播放")
-            update_tv(playback="paused", repo=repo, record_log=False, real=real)
-            actions.append("暫停播放")
-        elif re.search(r"開始播放|繼續播放|播放|繼續", normalized):
-            if not state["power"]:
-                update_tv(power=True, repo=repo, record_log=False, real=real)
-                actions.append("開啟電視")
-            update_tv(playback="playing", repo=repo, record_log=False, real=real)
-            actions.append("開始播放")
-        elif re.search(r"停止播放|停止", normalized):
-            if not state["power"]:
-                raise ValueError("請先開啟電視，再控制播放")
-            update_tv(playback="stopped", repo=repo, record_log=False, real=real)
-            actions.append("停止播放")
+    if re.search(r"暫停播放|暫停", normalized):
+        if not cur_power and not target.get("power"):
+            raise ValueError("請先開啟電視，再控制播放")
+        target["playback"] = "paused"
+    elif re.search(r"開始播放|繼續播放|播放|繼續", normalized):
+        target["playback"] = "playing"
+        if not cur_power:
+            target["power"] = True
+    elif re.search(r"停止播放|停止", normalized):
+        if not cur_power and not target.get("power"):
+            raise ValueError("請先開啟電視，再控制播放")
+        target["playback"] = "stopped"
 
-        if not actions:
-            if re.search(r"狀態|如何|幾度|開著嗎|有沒有開", normalized):
-                current = get_status(repo=repo)
-                power_label = "開啟（運作中）" if current["power"] else "關閉（待機中）"
-                vol_label = "靜音" if current["muted"] else f"{current['volume']}%"
-                return {
-                    "status": current,
-                    "message": f"客廳電視目前為{power_label}，訊號源 {current['input']}，音量 {vol_label}。",
-                }
-            raise ValueError("無法辨識電視指令，可嘗試：打開電視、音量調到 30、切換 HDMI 2、靜音")
+    if len(target) == 1:
+        if re.search(r"狀態|如何|開著嗎|有沒有開", normalized):
+            return {"query_only": True}
+        raise ValueError("無法辨識電視指令，可嘗試：打開電視、音量調到 30、切換 HDMI 2、靜音")
 
-        after = get_status(repo=repo)
-        msg = "客廳電視已執行：" + "、".join(dict.fromkeys(actions)) + "。"
-        if repo is not None:
-            _record_command_and_audit(
-                repo,
-                action="tv_command",
-                audit_kind="tv_control",
-                source=source,
-                authorization_ref=authorization_ref,
-                before=before,
-                after=after,
-                message=msg,
-                power=bool(after["power"]),
-                volume=int(after["volume"]),
-                muted=bool(after["muted"]),
-                input_source=str(after["input"]),
-                playback=str(after["playback"]),
-                real=real,
-            )
-        return {
-            "status": after,
-            "message": msg,
-        }
+    return target
 
 
 class TVUpdateRequest(BaseModel):
@@ -432,41 +236,102 @@ class TVCommandRequest(BaseModel):
 
 
 def create_tv_router(repo: Any = None) -> APIRouter:
+    """Create `/api/tv` router backed by SQLite state and durable request queue."""
     tv_router = APIRouter(prefix="/api/tv", tags=["tv"])
 
     @tv_router.get("/status")
     def tv_status():
-        return get_status(repo=repo)
+        state, is_fresh = is_fresh_in_repo(repo)
+        if state is None:
+            return {
+                "device_id": TV_ID,
+                "power": False,
+                "volume": 25,
+                "muted": False,
+                "input": "HDMI1",
+                "playback": "stopped",
+                "fresh": False,
+            }
+        return {**state, "fresh": is_fresh}
 
-    @tv_router.post("/control")
+    @tv_router.post("/control", status_code=202)
     def tv_control(request: TVUpdateRequest):
-        try:
-            return update_tv(
-                power=request.power,
-                volume=request.volume,
-                muted=request.muted,
-                input_source=request.input,
-                playback=request.playback,
-                repo=repo,
-                source="api_compat",
-                authorization_ref="api:/api/tv/control",
-            )
-        except ValueError as error:
-            raise HTTPException(status_code=400, detail=str(error)) from error
+        if repo is None:
+            raise HTTPException(503, "控制服務資料庫未連接")
+        payload = {
+            k: v
+            for k, v in {
+                "power": request.power,
+                "volume": request.volume,
+                "muted": request.muted,
+                "input": request.input,
+                "playback": request.playback,
+            }.items()
+            if v is not None
+        }
+        if not payload:
+            raise HTTPException(400, "至少需指定一項電視控制參數")
+        payload.update(
+            device_id=TV_ID,
+            source="api_compat",
+            authorization_ref="api:/api/tv/control",
+        )
+        req_id = f"compat-tv-{uuid4().hex}"
+        repo.submit(req_id, "tv_control", payload)
+        return {"request_id": req_id, "status": "pending", "device_id": TV_ID, "target": payload}
 
-    @tv_router.post("/command")
+    @tv_router.post("/command", status_code=202)
     def tv_command(request: TVCommandRequest):
+        if repo is None:
+            raise HTTPException(503, "控制服務資料庫未連接")
+        current = get_status(repo=repo)
         try:
-            return execute_command(
-                request.command,
-                repo=repo,
-                source="api_compat",
-                authorization_ref="api:/api/tv/command",
-            )
+            parsed = parse_tv_command(request.command, current)
         except ValueError as error:
-            raise HTTPException(status_code=400, detail=str(error)) from error
+            raise HTTPException(400, str(error)) from error
+        if parsed.get("query_only"):
+            return {"status": current, "message": "已讀取客廳電視狀態。"}
+        payload = {k: v for k, v in parsed.items() if k != "query_only"}
+        payload.update(
+            device_id=TV_ID,
+            source="api_compat",
+            authorization_ref="api:/api/tv/command",
+        )
+        req_id = f"compat-tv-{uuid4().hex}"
+        repo.submit(req_id, "tv_control", payload)
+        return {"request_id": req_id, "status": "pending", "device_id": TV_ID, "target": payload}
 
     return tv_router
 
 
-router = create_tv_router()
+def main():
+    logging.basicConfig(level=logging.INFO)
+    settings, hems = Settings.from_env(), HemsSettings.from_env()
+    path = os.getenv("HEMS_TV_DB", str(hems.device_database) + ".tv")
+    other_dbs = {
+        os.path.abspath(hems.database),
+        os.path.abspath(hems.device_database),
+        os.path.abspath(os.getenv("HEMS_AC_DB", str(hems.device_database) + ".ac")),
+        os.path.abspath(os.getenv("HEMS_BULB_DB", str(hems.device_database) + ".bulb")),
+        os.path.abspath(os.getenv("HEMS_CURTAIN_DB", str(hems.device_database) + ".curtain")),
+    }
+    if os.path.abspath(path) in other_dbs:
+        raise ValueError("電視、窗簾、燈泡、冷氣、洗衣與控制資料庫須分開")
+    with service_lock(path + ".lock"):
+        tv = VirtualTV(Repository(path))
+        transport = WasherTransport(settings, hems.mqtt_root, "device", TV_ID)
+        transport.start()
+        try:
+            while True:
+                for _, command in transport.drain():
+                    transport.publish("result", tv.handle(command))
+                transport.publish("state", tv.tick())
+                time.sleep(1)
+        except KeyboardInterrupt:
+            pass
+        finally:
+            transport.stop()
+
+
+if __name__ == "__main__":
+    main()

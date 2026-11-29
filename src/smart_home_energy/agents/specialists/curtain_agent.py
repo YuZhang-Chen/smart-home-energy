@@ -1,24 +1,29 @@
-"""Curtain specialist agent with MCP-first tool execution and schedule management."""
+"""Curtain specialist agent with MCP-first tool execution, durable queueing, and schedule management."""
 from __future__ import annotations
 
 from datetime import datetime
+from hashlib import sha256
 import inspect
 import json
 import re
 from typing import Any
 from uuid import uuid4
 
-from smart_home_energy.core.domain import encode
+from smart_home_energy.core.domain import encode, utcnow
+from smart_home_energy.devices.curtain.domain import CURTAIN_ID
 from smart_home_energy.devices.curtain.service import (
     _logical_now,
-    get_status, move_to, stop_curtain, list_schedules_data,
-    create_schedule_entry, set_schedule_enabled_entry, delete_schedule_entry,
-    execute_command_with_summary,
+    create_schedule_entry,
+    delete_schedule_entry,
+    is_fresh_in_repo,
+    list_schedules_data,
+    parse_curtain_command,
+    set_schedule_enabled_entry,
 )
 
 
 class CurtainTools:
-    """Device-scoped tools for Curtain Agent (`curtain-1` only)."""
+    """Device-scoped tools for Curtain Agent (`curtain-1` only). Motion actions enqueue; schedules write to repo."""
 
     ALLOWED_TOOLS = {
         "get_curtain_context",
@@ -35,69 +40,84 @@ class CurtainTools:
         self.original_text = original_text
 
     def get_curtain_context(self) -> dict[str, object]:
+        state, is_fresh = is_fresh_in_repo(self.repo, utcnow())
         current_schedules = list_schedules_data(self.repo)
         logical_now = _logical_now(self.repo).isoformat() if self.repo is not None else datetime.now().astimezone().isoformat()
         clock_speed = self.repo.clock().speed if self.repo is not None else 1.0
         return {
-            "device_id": "curtain-1",
-            "state": get_status(repo=self.repo),
+            "device_id": CURTAIN_ID,
+            "state": state,
+            "fresh": is_fresh,
             "schedules": current_schedules,
             "logical_now": logical_now,
             "clock_speed": clock_speed,
             "position_meaning": "0% 為全關（遮光），50% 為半開，100% 為全開（完全拉開透光）",
-            "scope": "只能依使用者需求控制客廳智慧窗簾 curtain-1 與管理其每日排程",
+            "scope": "只能依使用者需求提交客廳智慧窗簾 curtain-1 控制至佇列與管理其每日排程",
         }
 
     def set_curtain_position(
         self,
-        device_id: str = "curtain-1",
+        device_id: str = CURTAIN_ID,
         position: float = 100.0,
         duration_seconds: float = 2.0,
     ) -> dict[str, object]:
-        if device_id != "curtain-1":
+        if device_id != CURTAIN_ID:
             raise ValueError("Curtain Agent 只能控制 curtain-1")
         if type(position) is bool or not isinstance(position, (int, float)) or not 0 <= float(position) <= 100:
             raise ValueError("窗簾位置須為 0～100 之間的百分比數值")
         if type(duration_seconds) is bool or not isinstance(duration_seconds, (int, float)) or not 0 <= float(duration_seconds) <= 120:
             raise ValueError("移動秒數須為 0～120")
-        updated = move_to(
-            float(position),
-            float(duration_seconds),
-            repo=self.repo,
-            source="Curtain Agent",
-            authorization_ref=f"household:{self.root_id}",
-        )
-        target = round(float(updated["target"]))
-        label = "全開 (100%)" if target >= 99 else "全關 (0%)" if target <= 1 else f"開啟 {target}%"
+
+        _state, is_fresh = is_fresh_in_repo(self.repo, utcnow())
+        if not is_fresh:
+            raise ValueError("目前沒有收到新鮮的窗簾狀態，尚未送出指令；請確認窗簾與 MQTT／Matter 連線。")
+
+        payload = {
+            "device_id": CURTAIN_ID,
+            "position": float(position),
+            "duration_seconds": float(duration_seconds),
+            "source": "Curtain Agent",
+            "authorization_ref": f"household:{self.root_id}",
+        }
+        request_id = sha256(f"{self.root_id}:{CURTAIN_ID}".encode()).hexdigest()
+        self.repo.submit(request_id, "curtain_position", payload)
         return {
-            "device_id": "curtain-1",
-            "state": updated,
-            "message": f"客廳窗簾已執行指令：移動至 {label}。",
+            "request_id": request_id,
+            "status": "pending",
+            "device_id": CURTAIN_ID,
+            "target": {"position": float(position), "duration_seconds": float(duration_seconds)},
+            "message": "客廳窗簾設定已排入控制佇列，等待設備回報確認",
         }
 
-    def stop_curtain_movement(self, device_id: str = "curtain-1") -> dict[str, object]:
-        if device_id != "curtain-1":
+    def stop_curtain_movement(self, device_id: str = CURTAIN_ID) -> dict[str, object]:
+        if device_id != CURTAIN_ID:
             raise ValueError("Curtain Agent 只能控制 curtain-1")
-        updated = stop_curtain(
-            repo=self.repo,
-            source="Curtain Agent",
-            authorization_ref=f"household:{self.root_id}",
-        )
-        pos = round(float(updated["position"]))
+        _state, is_fresh = is_fresh_in_repo(self.repo, utcnow())
+        if not is_fresh:
+            raise ValueError("目前沒有收到新鮮的窗簾狀態，尚未送出停止指令；請確認窗簾與 MQTT／Matter 連線。")
+
+        payload = {
+            "device_id": CURTAIN_ID,
+            "source": "Curtain Agent",
+            "authorization_ref": f"household:{self.root_id}",
+        }
+        request_id = sha256(f"{self.root_id}:{CURTAIN_ID}".encode()).hexdigest()
+        self.repo.submit(request_id, "curtain_stop", payload)
         return {
-            "device_id": "curtain-1",
-            "state": updated,
-            "message": f"客廳窗簾已停止移動，目前位置 {pos}%。",
+            "request_id": request_id,
+            "status": "pending",
+            "device_id": CURTAIN_ID,
+            "message": "客廳窗簾停止指令已排入控制佇列，等待設備回報確認",
         }
 
     def schedule_curtain(
         self,
-        device_id: str = "curtain-1",
+        device_id: str = CURTAIN_ID,
         time: str = "07:00",
         position: float = 100.0,
         enabled: bool = True,
     ) -> dict[str, object]:
-        if device_id != "curtain-1":
+        if device_id != CURTAIN_ID:
             raise ValueError("Curtain Agent 只能控制 curtain-1")
         if not isinstance(time, str) or not re.fullmatch(r"(?:[01]\d|2[0-3]):[0-5]\d", time):
             raise ValueError("排程時間格式須為 HH:MM（24 小時制）")
@@ -113,19 +133,19 @@ class CurtainTools:
         )
         target = round(float(position))
         return {
-            "device_id": "curtain-1",
+            "device_id": CURTAIN_ID,
             "schedule": created,
             "message": f"已為客廳窗簾新增每日 {time} 排程（目標位置 {target}%）。",
         }
 
     def delete_curtain_schedule(
         self,
-        device_id: str = "curtain-1",
+        device_id: str = CURTAIN_ID,
         schedule_id: str | None = None,
         time: str | None = None,
         delete_all: bool = False,
     ) -> dict[str, object]:
-        if device_id != "curtain-1":
+        if device_id != CURTAIN_ID:
             raise ValueError("Curtain Agent 只能控制 curtain-1")
         if type(delete_all) is not bool:
             raise ValueError("delete_all 須為布林值")
@@ -142,7 +162,7 @@ class CurtainTools:
             raise ValueError(str(err).strip("'\"")) from err
         times = "、".join(item["time"] for item in removed)
         return {
-            "device_id": "curtain-1",
+            "device_id": CURTAIN_ID,
             "deleted": removed,
             "schedules": list_schedules_data(self.repo),
             "message": f"已刪除客廳窗簾排程（{times}）。",
@@ -150,12 +170,12 @@ class CurtainTools:
 
     def set_curtain_schedule_enabled(
         self,
-        device_id: str = "curtain-1",
+        device_id: str = CURTAIN_ID,
         enabled: bool | None = False,
         schedule_id: str | None = None,
         time: str | None = None,
     ) -> dict[str, object]:
-        if device_id != "curtain-1":
+        if device_id != CURTAIN_ID:
             raise ValueError("Curtain Agent 只能控制 curtain-1")
         try:
             updated = set_schedule_enabled_entry(
@@ -171,7 +191,7 @@ class CurtainTools:
         times = "、".join(item["time"] for item in updated)
         state_label = "啟用" if updated[0]["enabled"] else "停用"
         return {
-            "device_id": "curtain-1",
+            "device_id": CURTAIN_ID,
             "updated": updated,
             "schedules": list_schedules_data(self.repo),
             "message": f"已{state_label}客廳窗簾排程（{times}）。",
@@ -188,7 +208,8 @@ class CurtainTools:
 
 
 CURTAIN_SYSTEM = """你是 Curtain Agent，專門負責控制客廳智慧窗簾 curtain-1。使用繁體中文，每回合只回傳一個 JSON 物件。
-系統已將目前窗簾狀態、邏輯時間與排程清單放在使用者訊息的 tool_result 欄位，不需重複呼叫 get_curtain_context。
+系統已將目前窗簾狀態、fresh 旗標、邏輯時間與排程清單放在使用者訊息的 tool_result 欄位，不需重複呼叫 get_curtain_context。
+若要調整窗簾位置或停止移動且 fresh=false，請以 {"ask":"目前沒有收到新鮮的窗簾狀態，請確認設備與 MQTT／Matter 連線"} 告知使用者；排程管理（新增／刪除／啟停）不受設備連線狀態限制。
 位置定義：0% 代表全關（遮擋陽光／保護隱私），50% 代表半開，100% 代表全開（完全拉開讓陽光照進來）。
 可根據使用者情境需求推理目標位置與排程操作：
 - 例如「打開窗簾」、「全開」、「讓陽光進來」、「房間太暗了想透光」：呼叫 set_curtain_position 設定 position=100（若說「開一點點／微開」可設 30；「開一半／半開」設 50）。
@@ -207,7 +228,7 @@ CURTAIN_SYSTEM = """你是 Curtain Agent，專門負責控制客廳智慧窗簾 
 5. 啟用／停用排程：{"tool":"set_curtain_schedule_enabled","arguments":{"device_id":"curtain-1","time":"07:00","enabled":false},"summary":"停用窗簾排程"}
 若僅查詢窗簾狀態或排程清單，可直接回傳：{"finish":"目前窗簾狀態與排程說明"}
 若指令不明確（例如有多筆排程但未指定哪一筆），回傳：{"ask":"具體問題"}
-不得控制 curtain-1 以外的任何設備，不得回傳 Markdown 或 JSON 以外的文字。"""
+提交移動指令不代表設備已完成，必須等待設備回報確認。不得控制 curtain-1 以外的任何設備，不得回傳 Markdown 或 JSON 以外的文字。"""
 
 _COMPLETING_TOOLS = {
     "set_curtain_position",
@@ -237,37 +258,86 @@ async def curtain_session(repo, event, budget, parent_id, root_id, progress=None
     if progress:
         progress("Curtain Agent 正在分析窗簾控制需求")
 
-    def _run_deterministic(provider_label: str, summary_label: str) -> tuple[str, dict[str, Any]]:
-        msg, st = execute_command_with_summary(
-            original_text,
-            repo=repo,
-            source="Curtain Agent",
-            authorization_ref=f"household:{root_id}",
-        )
-        repo.log_tool(
-            run_id,
-            {
-                "protocol": "MCP",
-                "mcp_method": "tools/call",
-                "role": "Curtain Agent",
-                "provider": provider_label,
-                "device_id": "curtain-1",
-                "action": {
-                    "tool": "execute_curtain_command",
-                    "arguments": {"command": original_text},
-                    "summary": summary_label,
-                },
-                "result": {"message": msg, "state": st},
-            },
-        )
-        return msg, st
+    def _run_deterministic(provider_label: str, summary_label: str, context: dict[str, Any]) -> tuple[str, str]:
+        parsed = parse_curtain_command(original_text)
+        kind = parsed["kind"]
+        if kind == "curtain_position":
+            if not context.get("fresh"):
+                return "needs_details", "目前沒有收到新鮮的窗簾狀態，尚未送出指令；請確認窗簾與 MQTT／Matter 連線。"
+            res = mcp.call_tool_value(
+                "Curtain Agent",
+                "set_curtain_position",
+                {"device_id": CURTAIN_ID, "position": parsed["position"], "duration_seconds": parsed.get("duration_seconds", 2.0)},
+                tool_instance=tools,
+                run_id=run_id,
+                provider=provider_label,
+                device_id=CURTAIN_ID,
+                summary=summary_label,
+            )
+            return "completed", str(res["message"])
+        if kind == "curtain_stop":
+            if not context.get("fresh"):
+                return "needs_details", "目前沒有收到新鮮的窗簾狀態，尚未送出停止指令；請確認窗簾與 MQTT／Matter 連線。"
+            res = mcp.call_tool_value(
+                "Curtain Agent",
+                "stop_curtain_movement",
+                {"device_id": CURTAIN_ID},
+                tool_instance=tools,
+                run_id=run_id,
+                provider=provider_label,
+                device_id=CURTAIN_ID,
+                summary=summary_label,
+            )
+            return "completed", str(res["message"])
+        if kind == "curtain_schedule_create":
+            res = mcp.call_tool_value(
+                "Curtain Agent",
+                "schedule_curtain",
+                {"device_id": CURTAIN_ID, "time": parsed["time"], "position": parsed["position"], "enabled": parsed.get("enabled", True)},
+                tool_instance=tools,
+                run_id=run_id,
+                provider=provider_label,
+                device_id=CURTAIN_ID,
+                summary=summary_label,
+            )
+            return "completed", str(res["message"])
+        if kind == "curtain_schedule_toggle":
+            res = mcp.call_tool_value(
+                "Curtain Agent",
+                "set_curtain_schedule_enabled",
+                {"device_id": CURTAIN_ID, "time": parsed.get("time"), "enabled": parsed.get("enabled", False)},
+                tool_instance=tools,
+                run_id=run_id,
+                provider=provider_label,
+                device_id=CURTAIN_ID,
+                summary=summary_label,
+            )
+            return "completed", str(res["message"])
+        if kind == "curtain_schedule_delete":
+            args: dict[str, Any] = {"device_id": CURTAIN_ID}
+            if parsed.get("delete_all"):
+                args["delete_all"] = True
+            if parsed.get("time"):
+                args["time"] = parsed["time"]
+            res = mcp.call_tool_value(
+                "Curtain Agent",
+                "delete_curtain_schedule",
+                args,
+                tool_instance=tools,
+                run_id=run_id,
+                provider=provider_label,
+                device_id=CURTAIN_ID,
+                summary=summary_label,
+            )
+            return "completed", str(res["message"])
+        raise ValueError(f"未知的窗簾指令類型：{kind}")
 
+    context: dict[str, Any] = {}
     try:
         context = mcp.call_tool_value("Curtain Agent", "get_curtain_context", {}, tool_instance=tools)
         if not budget.providers:
             provider_name = "deterministic-curtain-agent"
-            message, _st = _run_deterministic(provider_name, "無模型環境確定性窗簾控制")
-            status = "completed"
+            status, message = _run_deterministic(provider_name, "無模型環境確定性窗簾控制", context)
         else:
             messages = [
                 {"role": "system", "content": CURTAIN_SYSTEM},
@@ -298,7 +368,7 @@ async def curtain_session(repo, event, budget, parent_id, root_id, progress=None
                         tool_instance=tools,
                         run_id=run_id,
                         provider=provider_name,
-                        device_id="curtain-1",
+                        device_id=CURTAIN_ID,
                         summary=action["summary"],
                     )
                     messages.extend(
@@ -313,13 +383,12 @@ async def curtain_session(repo, event, budget, parent_id, root_id, progress=None
                         break
                 except (ValueError, TypeError, KeyError, OverflowError, RecursionError) as error:
                     if not isinstance(error, MCPToolExecutionError):
-                        repo.log_tool(run_id, {"protocol": "MCP", "role": "Curtain Agent", "device_id": "curtain-1", "error": str(error)})
+                        repo.log_tool(run_id, {"protocol": "MCP", "role": "Curtain Agent", "device_id": CURTAIN_ID, "error": str(error)})
                     messages.append({"role": "user", "content": json.dumps({"error": str(error)}, ensure_ascii=False)})
     except (ProviderUnavailable, ProviderConfigurationError) as error:
         try:
             provider_name = "deterministic-curtain-fallback"
-            message, _st = _run_deterministic(provider_name, "模型不可用時改採確定性窗簾控制")
-            status = "completed"
+            status, message = _run_deterministic(provider_name, "模型不可用時改採確定性窗簾控制", context)
         except ValueError:
             message = str(error)
     except (ValueError, TypeError, KeyError, OverflowError) as error:
@@ -335,7 +404,7 @@ async def curtain_session(repo, event, budget, parent_id, root_id, progress=None
         budget.monotonic() - started,
         message,
         parent_id,
-        "curtain-1",
+        CURTAIN_ID,
         "Curtain Agent",
     )
     repo.record_run(run)

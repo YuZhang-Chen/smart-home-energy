@@ -1,4 +1,4 @@
-﻿param(
+param(
     [switch]$NoBroker,
     [ValidateSet('mqtt', 'matter')][string]$Transport = 'mqtt',
     [ValidateRange(1, 65535)][int]$ApiPort = 8502,
@@ -182,7 +182,9 @@ if (-not (Test-TcpPort -HostName $mqttHost -Port $mqttPort)) {
 $entries = @(
     @{ name = 'ac'; executable = $pythonExe; arguments = @('-m', 'smart_home_energy.devices.ac.service'); directory = $projectRoot },
     @{ name = 'washer'; executable = $pythonExe; arguments = @('-m', 'smart_home_energy.devices.washer.service'); directory = $projectRoot },
-    @{ name = 'bulb'; executable = $pythonExe; arguments = @('-m', 'smart_home_energy.devices.bulb.service'); directory = $projectRoot }
+    @{ name = 'bulb'; executable = $pythonExe; arguments = @('-m', 'smart_home_energy.devices.bulb.service'); directory = $projectRoot },
+    @{ name = 'curtain'; executable = $pythonExe; arguments = @('-m', 'smart_home_energy.devices.curtain.service'); directory = $projectRoot },
+    @{ name = 'tv'; executable = $pythonExe; arguments = @('-m', 'smart_home_energy.devices.tv.service'); directory = $projectRoot }
 )
 if ($Transport -eq 'matter') {
     $entries += @{ name = 'matter-bridge'; executable = $nodeExe; arguments = @('matter/bridge.mjs'); directory = $projectRoot }

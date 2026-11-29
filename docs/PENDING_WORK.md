@@ -1,6 +1,8 @@
 # 待處理工作與 P1／P2 執行條件
 
-**實作更新（2026-11-26）：燈泡新舊指令取代仲裁（`BulbController.process_requests`）已完成；P1 日夜自動照明（不含人體感應）已透過 `lighting_runner.py` 接入 Controller、REST API（`GET /api/lighting`、`lighting_rule`、`lighting_resume`）、前端設定頁與燈泡抽屜，Light Agent 亦可讀取並說明規則狀態。人體感應（presence）、Light Agent 規則草稿及 CHAT-01／02 維持待辦。**
+**實作更新（2026-11-30）：依使用者指示已完成 `CHAT-01`（AG-UI SSE 逐訊框獨立單調游標與斷線無縫續接）與 `CHAT-02`（對話完成單一 SQLite 原子交易與 Controller 啟動孤兒對話恢復），並將 `curtain-1` 與 `tv-1` 升級為獨立虛擬設備、MQTT／Matter Bridge（Endpoint 5、6）雙軌傳輸與回報確認架構，資料庫升級至 schema v5。人體感應（presence）與 Light Agent 規則草稿維持待辦。**
+
+**實作更新（2026-11-26）：燈泡新舊指令取代仲裁（`BulbController.process_requests`）已完成；P1 日夜自動照明（不含人體感應）已透過 `lighting_runner.py` 接入 Controller、REST API（`GET /api/lighting`、`lighting_rule`、`lighting_resume`）、前端設定頁與燈泡抽屜，Light Agent 亦可讀取並說明規則狀態。**
 
 **實作更新（2026-11-02）：P1 純規則、狀態序列化、測試與 P2 離線執行器／三種報告已完成，17 情境各 10 次通過；操作與驗收見 [OFFLINE_LIGHTING.md](OFFLINE_LIGHTING.md)。以下保留先前依賴評估。**
 

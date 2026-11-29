@@ -168,45 +168,74 @@ class ApiTests(unittest.TestCase):
     def test_same_origin_curtain_and_tv_endpoints_and_household_agent_integration(self):
         import asyncio
         from smart_home_energy.agents.orchestrator import run_household
+        from smart_home_energy.control.curtain_controller import CurtainController
+        from smart_home_energy.control.tv_controller import TVController
+        from smart_home_energy.devices.curtain.service import VirtualCurtain
+        from smart_home_energy.devices.tv.service import VirtualTV
 
-        # 1. Same-origin Curtain REST API on 8502 app
+        curtain_dev = VirtualCurtain(Repository(self.directory / 'curtain_compat.db'), self.real)
+        tv_dev = VirtualTV(Repository(self.directory / 'tv_compat.db'), self.real)
+        self.repo.save_device(curtain_dev.state)
+        self.repo.save_device(tv_dev.state)
+        curtain_t, tv_t = FakeTransport(), FakeTransport()
+        curtain_ctrl, tv_ctrl = CurtainController(self.repo, curtain_t), TVController(self.repo, tv_t)
+
+        def deliver_curtain(at, settle=2.5):
+            curtain_ctrl.tick(at)
+            while curtain_t.sent:
+                _, cmd = curtain_t.sent.pop(0)
+                curtain_t.inbox.extend([('result', curtain_dev.handle(cmd, at)), ('state', curtain_dev.tick(at + timedelta(seconds=settle)))])
+            curtain_ctrl.tick(at + timedelta(seconds=settle))
+
+        def deliver_tv(at):
+            tv_ctrl.tick(at)
+            while tv_t.sent:
+                _, cmd = tv_t.sent.pop(0)
+                tv_t.inbox.extend([('result', tv_dev.handle(cmd, at)), ('state', tv_dev.tick(at))])
+            tv_ctrl.tick(at)
+
+        # 1. Same-origin Curtain REST API on 8502 app (enqueues durable request)
         self.assertEqual(self.client.get('/api/curtain/health').status_code, 200)
         curtain_res = self.client.post('/api/curtain/command', json={'command': '半開'})
-        self.assertEqual(curtain_res.status_code, 200)
-        self.assertEqual(curtain_res.json()['target'], 50.0)
+        self.assertEqual(curtain_res.status_code, 202)
+        deliver_curtain(self.real)
+        self.assertEqual(self.client.get('/api/curtain/status').json()['position'], 50.0)
 
-        # 2. Same-origin TV REST API on 8502 app
+        # 2. Same-origin TV REST API on 8502 app (enqueues durable request)
         self.assertEqual(self.client.get('/api/tv/status').status_code, 200)
         tv_res = self.client.post('/api/tv/command', json={'command': '打開電視並切換到 HDMI 2'})
-        self.assertEqual(tv_res.status_code, 200)
-        self.assertTrue(tv_res.json()['status']['power'])
-        self.assertEqual(tv_res.json()['status']['input'], 'HDMI2')
+        self.assertEqual(tv_res.status_code, 202)
+        deliver_tv(self.real)
+        self.assertTrue(self.client.get('/api/tv/status').json()['power'])
+        self.assertEqual(self.client.get('/api/tv/status').json()['input'], 'HDMI2')
 
-        # 3. Unified household assistant conversation controlling TV and Curtain
+        # 3. Unified household assistant conversation controlling TV and Curtain via durable queue
         self.repo.event('household:tv-chat', None, {'root_id': 'tv-chat', 'text': '幫我把電視音量調到 35'})
         tv_run = asyncio.run(run_household(self.repo, self.repo.claim_event(), self.hems, providers=[]))
         self.assertEqual(tv_run.status, 'completed')
+        deliver_tv(self.real + timedelta(seconds=1))
         self.assertEqual(self.client.get('/api/tv/status').json()['volume'], 35)
 
         self.repo.event('household:curtain-chat', None, {'root_id': 'curtain-chat', 'text': '把客廳窗簾全開'})
         curtain_run = asyncio.run(run_household(self.repo, self.repo.claim_event(), self.hems, providers=[]))
         self.assertEqual(curtain_run.status, 'completed')
-        self.assertEqual(self.client.get('/api/curtain/status').json()['target'], 100.0)
+        deliver_curtain(self.real + timedelta(seconds=3))
+        self.assertEqual(self.client.get('/api/curtain/status').json()['position'], 100.0)
 
     def test_open_curtain_and_turn_off_light_multi_agent_and_scene_sync(self):
         import asyncio
-        from smart_home_energy.devices.curtain import service as curtain
         from smart_home_energy.agents.orchestrator import run_household
+        from smart_home_energy.control.curtain_controller import CurtainController
+        from smart_home_energy.devices.curtain.service import VirtualCurtain
         from test_agent import FakeModel, action
 
-        # Reset curtain to closed (0%) and bulb to ON (100%)
-        curtain.move_to(0, duration=0)
+        curtain_dev = VirtualCurtain(Repository(self.directory / 'curtain_combo.db'), self.real)
+        self.repo.save_device(curtain_dev.state)
         self.assertEqual(self.client.get('/api/curtain/status').json()['position'], 0.0)
         bulb = VirtualBulb(Repository(self.directory / 'bulb_combo.db'), self.real)
         bulb.state = replace(bulb.state, power=True, level=254)
         self.repo.save_device(bulb.state)
 
-        # User says: "開窗簾 並且關燈"
         self.repo.event(
             'household:curtain-and-light',
             None,
@@ -228,16 +257,20 @@ class ApiTests(unittest.TestCase):
         self.assertEqual(run.status, 'completed')
         self.assertEqual(
             run.message,
-            'curtain-1：客廳窗簾已執行指令：移動至 全開 (100%)。；bulb-1：照明設定已排入控制佇列，等待設備回報確認',
+            'curtain-1：客廳窗簾設定已排入控制佇列，等待設備回報確認；bulb-1：照明設定已排入控制佇列，等待設備回報確認',
         )
 
-        # Simulate separate API process reading persisted curtain_state.json and advancing animation
-        curtain.state['position'] = 0.0
-        curtain.state['target'] = 0.0
-        curtain.state['updated_at'] = '1970-01-01T00:00:00+00:00'
-        status_after = self.client.get('/api/curtain/status').json()
-        self.assertEqual(status_after['target'], 100.0)
-        self.assertGreater(status_after['position'], 0.0)
+        # Verify curtain controller dispatches and confirms via VirtualCurtain
+        curtain_transport = FakeTransport()
+        curtain_control = CurtainController(self.repo, curtain_transport)
+        curtain_control.tick(self.real)
+        c_cmd = curtain_transport.sent[0][1]
+        curtain_transport.inbox.extend([
+            ('result', curtain_dev.handle(c_cmd, self.real)),
+            ('state', curtain_dev.tick(self.real + timedelta(seconds=2.5))),
+        ])
+        curtain_control.tick(self.real + timedelta(seconds=2.5))
+        self.assertEqual(self.repo.device('curtain-1')['position'], 100.0)
 
         # Verify bulb controller processes the queued turn-off command and confirms feedback
         transport = FakeTransport()
@@ -253,7 +286,16 @@ class ApiTests(unittest.TestCase):
         from smart_home_energy.agents.specialists.curtain_agent import CurtainTools
         from smart_home_energy.agents.orchestrator import run_household
         from smart_home_energy.agents.specialists.tv_agent import TVTools
+        from smart_home_energy.control.curtain_controller import CurtainController
+        from smart_home_energy.control.tv_controller import TVController
+        from smart_home_energy.devices.curtain.service import VirtualCurtain
+        from smart_home_energy.devices.tv.service import VirtualTV
         from test_agent import FakeModel, action
+
+        curtain_dev = VirtualCurtain(Repository(self.directory / 'curtain_hier.db'), self.real)
+        tv_dev = VirtualTV(Repository(self.directory / 'tv_hier.db'), self.real)
+        self.repo.save_device(curtain_dev.state)
+        self.repo.save_device(tv_dev.state)
 
         # 1. Verify strict device scope boundaries on TVTools and CurtainTools
         tv_tools = TVTools(self.repo, 'scope-check', '開電視')
@@ -295,8 +337,23 @@ class ApiTests(unittest.TestCase):
         self.assertEqual(main_run.status, 'completed')
         self.assertEqual(main_run.requests, 4)
 
-        # Verify /api/home snapshot reflects both LLM device agent actions
+        # Deliver queued commands through resident controllers & virtual devices
+        c_t, t_t = FakeTransport(), FakeTransport()
+        c_ctrl, t_ctrl = CurtainController(self.repo, c_t), TVController(self.repo, t_t)
+        c_ctrl.tick(self.real)
+        c_cmd = c_t.sent[0][1]
+        c_t.inbox.extend([('result', curtain_dev.handle(c_cmd, self.real)), ('state', curtain_dev.tick(self.real))])
+        c_ctrl.tick(self.real)
+
+        t_ctrl.tick(self.real)
+        t_cmd = t_t.sent[0][1]
+        t_t.inbox.extend([('result', tv_dev.handle(t_cmd, self.real)), ('state', tv_dev.tick(self.real))])
+        t_ctrl.tick(self.real)
+
+        # Verify /api/home snapshot reflects both confirmed device states
         home_snapshot = self.client.get('/api/home').json()
+        self.assertTrue(home_snapshot['devices']['curtain-1']['fresh'])
+        self.assertTrue(home_snapshot['devices']['tv-1']['fresh'])
         self.assertEqual(home_snapshot['devices']['curtain-1']['state']['position'], 0.0)
         self.assertTrue(home_snapshot['devices']['tv-1']['state']['power'])
         self.assertEqual(home_snapshot['devices']['tv-1']['state']['input'], 'HDMI2')
@@ -417,7 +474,10 @@ class ApiTests(unittest.TestCase):
         }).json()
         self.assertTrue(main_control['result']['isError'])
 
-        # 3. Authorized tools/call succeeds and updates state
+        # 3. Authorized tools/call enqueues durable request when TV telemetry is fresh
+        from smart_home_energy.devices.tv.service import VirtualTV
+        tv_dev = VirtualTV(Repository(self.directory / 'tv_mcp.db'), self.real)
+        self.repo.save_device(tv_dev.state)
         ok_tv = self.client.post('/api/mcp', json={
             'jsonrpc': '2.0',
             'id': 7,
@@ -426,8 +486,9 @@ class ApiTests(unittest.TestCase):
         }).json()
         self.assertFalse(ok_tv['result']['isError'])
         tv_payload = json.loads(ok_tv['result']['content'][0]['text'])
-        self.assertEqual(tv_payload['status']['volume'], 22)
-        self.assertTrue(tv_payload['status']['power'])
+        self.assertEqual(tv_payload['status'], 'pending')
+        self.assertEqual(tv_payload['target']['volume'], 22)
+        self.assertTrue(tv_payload['target']['power'])
 
     def test_lighting_api_and_validation(self):
         res = self.client.get('/api/lighting')

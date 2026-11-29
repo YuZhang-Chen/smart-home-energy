@@ -1,21 +1,19 @@
-"""TV specialist agent with MCP-first tool execution and NL fallback."""
+"""TV specialist agent with MCP-first tool execution, durable queueing, and feedback confirmation."""
 from __future__ import annotations
 
-from datetime import datetime
+from hashlib import sha256
 import inspect
 import json
 from typing import Any
 from uuid import uuid4
 
-from smart_home_energy.core.domain import encode
-from smart_home_energy.devices.tv.service import (
-    _logical_now,
-    get_status, update_tv, execute_command,
-)
+from smart_home_energy.core.domain import encode, utcnow
+from smart_home_energy.devices.tv.domain import INPUT_SOURCES, PLAYBACK_STATES, InputSource, PlaybackState, TV_ID
+from smart_home_energy.devices.tv.service import is_fresh_in_repo, parse_tv_command
 
 
 class TVTools:
-    """Device-scoped tools for TV Agent (`tv-1` only)."""
+    """Device-scoped tools for TV Agent (`tv-1` only). Submits to durable queue; never mutates device directly."""
 
     def __init__(self, repo, root_id: str, original_text: str):
         self.repo = repo
@@ -23,25 +21,27 @@ class TVTools:
         self.original_text = original_text
 
     def get_tv_context(self) -> dict[str, object]:
+        state, is_fresh = is_fresh_in_repo(self.repo, utcnow())
         return {
-            "device_id": "tv-1",
-            "state": get_status(repo=self.repo),
-            "supported_inputs": ["HDMI1", "HDMI2", "HDMI3", "HDMI4"],
-            "supported_playback": ["playing", "paused", "stopped"],
+            "device_id": TV_ID,
+            "state": state,
+            "fresh": is_fresh,
+            "supported_inputs": list(INPUT_SOURCES),
+            "supported_playback": list(PLAYBACK_STATES),
             "volume_range": [0, 100],
-            "scope": "只能依使用者需求控制客廳智慧電視 tv-1",
+            "scope": "只能依使用者需求提交客廳智慧電視 tv-1 控制至佇列，並等待設備回報確認",
         }
 
     def control_tv(
         self,
-        device_id: str = "tv-1",
+        device_id: str = TV_ID,
         power: bool | None = None,
         volume: int | None = None,
         muted: bool | None = None,
         input: InputSource | None = None,
         playback: PlaybackState | None = None,
     ) -> dict[str, object]:
-        if device_id != "tv-1":
+        if device_id != TV_ID:
             raise ValueError("TV Agent 只能控制 tv-1")
         if all(val is None for val in (power, volume, muted, input, playback)):
             raise ValueError("control_tv 至少需指定一項電視控制參數")
@@ -53,56 +53,46 @@ class TVTools:
             if type(volume) is bool or not isinstance(volume, (int, float)) or not 0 <= int(volume) <= 100:
                 raise ValueError("電視音量範圍為 0～100")
             volume = int(volume)
-        if input is not None and input not in {"HDMI1", "HDMI2", "HDMI3", "HDMI4"}:
+        if input is not None and input not in INPUT_SOURCES:
             raise ValueError("訊號來源僅支援 HDMI1 至 HDMI4")
-        if playback is not None and playback not in {"playing", "paused", "stopped"}:
+        if playback is not None and playback not in PLAYBACK_STATES:
             raise ValueError("播放狀態僅支援 playing、paused、stopped")
 
-        current = get_status(repo=self.repo)
+        current, is_fresh = is_fresh_in_repo(self.repo, utcnow())
+        if not is_fresh or current is None:
+            raise ValueError("目前沒有收到新鮮的電視狀態，尚未送出指令；請確認電視與 MQTT／Matter 連線。")
+
         effective_power = power
-        # Automatically turn on the TV when the user requests active media/input/volume changes
-        if effective_power is None and not current["power"] and (
+        if effective_power is None and not current.get("power") and (
             input is not None or volume is not None or playback == "playing"
         ):
             effective_power = True
 
-        updated = update_tv(
-            power=effective_power,
-            volume=volume,
-            muted=muted,
-            input_source=input,
-            playback=playback,
-            repo=self.repo,
-            source="agent",
-            authorization_ref=f"agent:{self.root_id}",
-            action_name="control_tv",
-        )
-        changes: list[str] = []
-        if effective_power is True and not current["power"]:
-            changes.append("開啟電視")
-        elif effective_power is False:
-            changes.append("關閉電視（進入待機）")
-        if input is not None:
-            changes.append(f"切換至 {input}")
+        payload: dict[str, Any] = {
+            "device_id": TV_ID,
+            "source": "TV Agent",
+            "authorization_ref": f"household:{self.root_id}",
+        }
+        if effective_power is not None:
+            payload["power"] = effective_power
         if volume is not None:
-            changes.append(f"音量設為 {volume}%")
-        if muted is True:
-            changes.append("開啟靜音")
-        elif muted is False and power is None and volume is None:
-            changes.append("解除靜音")
-        if playback is not None and updated["power"]:
-            play_labels = {"playing": "開始播放", "paused": "暫停播放", "stopped": "停止播放"}
-            changes.append(play_labels[playback])
+            payload["volume"] = volume
+        if muted is not None:
+            payload["muted"] = muted
+        if input is not None:
+            payload["input"] = input
+        if playback is not None:
+            payload["playback"] = playback
 
-        summary_msg = (
-            "客廳電視已執行：" + "、".join(changes) + "。"
-            if changes
-            else f"客廳電視狀態已更新（電源：{'開啟' if updated['power'] else '待機'}，訊號源：{updated['input']}，音量：{updated['volume']}%）。"
-        )
+        request_id = sha256(f"{self.root_id}:{TV_ID}".encode()).hexdigest()
+        self.repo.submit(request_id, "tv_control", payload)
+
         return {
-            "device_id": "tv-1",
-            "status": updated,
-            "message": summary_msg,
+            "request_id": request_id,
+            "status": "pending",
+            "device_id": TV_ID,
+            "target": {k: v for k, v in payload.items() if k in {"power", "volume", "muted", "input", "playback"}},
+            "message": "客廳電視設定已排入控制佇列，等待設備回報確認",
         }
 
     def call(self, name: str, arguments: dict) -> dict[str, object]:
@@ -116,7 +106,8 @@ class TVTools:
 
 
 TV_SYSTEM = """你是 TV Agent，專門負責控制客廳智慧電視 tv-1。使用繁體中文，每回合只回傳一個 JSON 物件。
-系統已將目前電視狀態放在使用者訊息的 tool_result 欄位，不需重複呼叫 get_tv_context。
+系統已將目前電視狀態與 fresh 旗標放在使用者訊息的 tool_result 欄位，不需重複呼叫 get_tv_context。
+若設備狀態 fresh=false，請以 {"ask":"目前沒有收到新鮮的電視狀態，請確認設備與 MQTT／Matter 連線"} 告知使用者，不得送出控制。
 可根據使用者情境需求推理目標狀態：
 - 例如「打開電視」、「想看電影／節目」：power=true（若提到開始看／播放則 playback="playing"）。
 - 例如「太吵了」、「聲音小一點」：依目前狀態的 volume 往下降 15～20（最低 0）；「大聲一點」則往上升 15～20（最高 100）。
@@ -128,13 +119,12 @@ TV_SYSTEM = """你是 TV Agent，專門負責控制客廳智慧電視 tv-1。使
 （不需要修改的欄位請設為 null 或省略）
 若僅查詢電視狀態，可直接回傳：{"finish":"目前電視狀態說明"}
 若指令完全無法理解或資訊不足，回傳：{"ask":"具體問題"}
-不得控制 tv-1 以外的任何設備，不得回傳 Markdown 或 JSON 以外的文字。"""
+提交命令不代表設備已完成，必須等待設備回報確認狀態。不得控制 tv-1 以外的任何設備，不得回傳 Markdown 或 JSON 以外的文字。"""
 
 
 async def tv_session(repo, event, budget, parent_id, root_id, progress=None):
     """Run TV Agent using the configured LLM provider with deterministic fallback when no model is configured."""
-    from smart_home_energy.agents.runtime import ProviderUnavailable, ProviderConfigurationError
-    from smart_home_energy.core.domain import encode
+    from smart_home_energy.agents.runtime import ProviderConfigurationError, ProviderUnavailable
     from smart_home_energy.agents.mcp.server import MCPToolExecutionError, SmartHomeMCPServer
     from smart_home_energy.storage.repository import AgentRun
 
@@ -151,31 +141,37 @@ async def tv_session(repo, event, budget, parent_id, root_id, progress=None):
     if progress:
         progress("TV Agent 正在分析電視控制需求")
 
+    def _run_deterministic(provider_label: str, summary_label: str, context: dict[str, Any]) -> tuple[str, str]:
+        current = context.get("state") if isinstance(context.get("state"), dict) else None
+        parsed = parse_tv_command(original_text, current)
+        if parsed.get("query_only"):
+            if not current:
+                return "needs_details", "目前沒有收到電視狀態，請確認設備與連線。"
+            power_label = "開啟（運作中）" if current.get("power") else "關閉（待機中）"
+            vol_label = "靜音" if current.get("muted") else f"{current.get('volume', 25)}%"
+            return "completed", f"客廳電視目前為{power_label}，訊號源 {current.get('input', 'HDMI1')}，音量 {vol_label}。"
+        if not context.get("fresh"):
+            return "needs_details", "目前沒有收到新鮮的電視狀態，尚未送出指令；請確認電視與 MQTT／Matter 連線。"
+        args = {k: v for k, v in parsed.items() if k != "query_only"}
+        args["device_id"] = TV_ID
+        result = mcp.call_tool_value(
+            "TV Agent",
+            "control_tv",
+            args,
+            tool_instance=tools,
+            run_id=run_id,
+            provider=provider_label,
+            device_id=TV_ID,
+            summary=summary_label,
+        )
+        return "completed", str(result["message"])
+
+    context: dict[str, Any] = {}
     try:
         context = mcp.call_tool_value("TV Agent", "get_tv_context", {}, tool_instance=tools)
         if not budget.providers:
-            # Offline / model-free unit test fallback
-            outcome = execute_command(
-                original_text,
-                repo=repo,
-                source="agent",
-                authorization_ref=f"agent:{root_id}",
-            )
             provider_name = "deterministic-tv-agent"
-            status = "completed"
-            message = str(outcome["message"])
-            repo.log_tool(
-                run_id,
-                {
-                    "protocol": "MCP",
-                    "mcp_method": "tools/call",
-                    "role": "TV Agent",
-                    "provider": provider_name,
-                    "device_id": "tv-1",
-                    "action": {"tool": "control_tv", "arguments": {"command": original_text}, "summary": "無模型環境確定性電視控制"},
-                    "result": outcome["status"],
-                },
-            )
+            status, message = _run_deterministic(provider_name, "無模型環境確定性電視控制", context)
         else:
             messages = [
                 {"role": "system", "content": TV_SYSTEM},
@@ -206,7 +202,7 @@ async def tv_session(repo, event, budget, parent_id, root_id, progress=None):
                         tool_instance=tools,
                         run_id=run_id,
                         provider=provider_name,
-                        device_id="tv-1",
+                        device_id=TV_ID,
                         summary=action["summary"],
                     )
                     messages.extend(
@@ -221,31 +217,12 @@ async def tv_session(repo, event, budget, parent_id, root_id, progress=None):
                         break
                 except (ValueError, TypeError, KeyError, OverflowError, RecursionError) as error:
                     if not isinstance(error, MCPToolExecutionError):
-                        repo.log_tool(run_id, {"protocol": "MCP", "role": "TV Agent", "device_id": "tv-1", "error": str(error)})
+                        repo.log_tool(run_id, {"protocol": "MCP", "role": "TV Agent", "device_id": TV_ID, "error": str(error)})
                     messages.append({"role": "user", "content": json.dumps({"error": str(error)}, ensure_ascii=False)})
     except (ProviderUnavailable, ProviderConfigurationError) as error:
         try:
-            outcome = execute_command(
-                original_text,
-                repo=repo,
-                source="agent",
-                authorization_ref=f"agent:{root_id}",
-            )
             provider_name = "deterministic-tv-fallback"
-            status = "completed"
-            message = str(outcome["message"])
-            repo.log_tool(
-                run_id,
-                {
-                    "protocol": "MCP",
-                    "mcp_method": "tools/call",
-                    "role": "TV Agent",
-                    "provider": provider_name,
-                    "device_id": "tv-1",
-                    "action": {"tool": "control_tv", "arguments": {"command": original_text}, "summary": "模型不可用降級確定性電視控制"},
-                    "result": outcome["status"],
-                },
-            )
+            status, message = _run_deterministic(provider_name, "模型不可用降級確定性電視控制", context)
         except ValueError:
             message = str(error)
     except (ValueError, TypeError, KeyError, OverflowError) as error:
@@ -261,7 +238,7 @@ async def tv_session(repo, event, budget, parent_id, root_id, progress=None):
         budget.monotonic() - started,
         message,
         parent_id,
-        "tv-1",
+        TV_ID,
         "TV Agent",
     )
     repo.record_run(run)

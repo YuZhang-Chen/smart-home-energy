@@ -1,90 +1,196 @@
-"""Virtual curtain service with durable operation logs, logical-clock schedules, and MCP Curtain Agent.
-
-Run standalone with:
-    python -m uvicorn smart_home_energy.curtain:app --app-dir src --host 127.0.0.1 --port 8001
-
-When mounted inside the main HEMS app/controller, schedules follow `repo.clock()`
-(supporting 60x demo mode) and every state/schedule mutation records durable
-`devices`, `commands`, and `audit` logs in SQLite.
-"""
+"""Persistent virtual curtain service, logical-clock schedule helpers, and queued compat router."""
 
 from __future__ import annotations
 
-from contextlib import asynccontextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
-import inspect
-import json
-from pathlib import Path
+from hashlib import sha256
+import logging
+import os
 import re
-from threading import Event, RLock, Thread
-from time import monotonic
+import time
 from typing import Any
 from uuid import uuid4
 
-from fastapi import APIRouter, FastAPI, HTTPException
-from fastapi.middleware.cors import CORSMiddleware
+from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, Field
 
-from smart_home_energy.core.domain import TAIPEI, aware, encode, utcnow
-
-lock = RLock()
-stop_event = Event()
-
-from smart_home_energy.core.paths import PROJECT_ROOT
-DATA_FILE = PROJECT_ROOT / "artifacts" / "runtime" / "curtain_schedules.json"
-STATE_FILE = PROJECT_ROOT / "artifacts" / "runtime" / "curtain_state.json"
+from smart_home_energy.core.config import HemsSettings, Settings
+from smart_home_energy.core.domain import TAIPEI, aware, decode, encode, utcnow
+from smart_home_energy.core.service_lock import service_lock
+from smart_home_energy.devices.curtain.domain import (
+    CURTAIN_ID,
+    CurtainCommand,
+    CurtainResult,
+    CurtainState,
+    fresh,
+)
+from smart_home_energy.devices.washer.service import WasherTransport
+from smart_home_energy.storage.repository import Repository
 
 SCHEDULES_META_KEY = "curtain_schedules"
 SCHEDULER_STATE_KEY = "curtain_scheduler_state"
 
-state: dict[str, Any] = {
-    "device_id": "curtain-1",
-    "position": 0.0,
-    "target": 0.0,
-    "status": "stopped",
-    "duration_seconds": 2.0,
-    "updated_at": datetime.now().astimezone().isoformat(),
-}
-schedules: dict[str, dict[str, Any]] = {}
-last_tick = monotonic()
-
 
 @dataclass(frozen=True)
-class CurtainDeviceState:
-    device_id: str
-    position: float
-    target: float
-    status: str
-    duration_seconds: float
-    updated_at: str
-    observed_at: datetime
-    logical_at: datetime
+class CurtainTransition:
+    start: datetime
+    end: datetime
+    from_position: float
+    to_position: float
 
 
-@dataclass(frozen=True)
-class CurtainCommand:
-    command_id: str
-    device_id: str
-    action: str
-    target_position: float | None
-    duration_seconds: float | None
-    source: str
-    authorization_ref: str
-    logical_at: datetime
+class VirtualCurtain:
+    """Persistent virtual curtain; its MQTT/Matter reported state is the source of truth."""
+
+    def __init__(self, repo: Repository, real: datetime | None = None):
+        self.repo = repo
+        real = aware(real or utcnow())
+        previous = repo.meta("curtain_state")
+        unfinished = repo.meta("curtain_transition")
+        if previous:
+            state = decode(CurtainState, previous)
+            self.state = replace(
+                state,
+                boot_id=uuid4().hex,
+                sequence=0,
+                observed_at=real,
+                target=state.position if unfinished else state.target,
+                status="stopped",
+                transitioning=False,
+                fault="移動因設備重啟中斷" if unfinished else state.fault,
+            )
+        else:
+            self.state = CurtainState(uuid4().hex, 0, real)
+        self.transition: CurtainTransition | None = None
+        with repo.transaction():
+            repo.set_meta("curtain_state", self.state)
+            repo.set_meta("curtain_transition", None)
+
+    def tick(self, real: datetime | None = None) -> CurtainState:
+        real = aware(real or utcnow())
+        with self.repo.transaction():
+            state = replace(self.state, sequence=self.state.sequence + 1, observed_at=real)
+            t = self.transition
+            if t:
+                span = (t.end - t.start).total_seconds()
+                fraction = 1.0 if span <= 0 else max(0.0, min(1.0, (real - t.start).total_seconds() / span))
+                pos = round(t.from_position + (t.to_position - t.from_position) * fraction, 1)
+                done = fraction >= 1.0
+                state = replace(
+                    state,
+                    position=round(t.to_position, 1) if done else pos,
+                    target=round(t.to_position, 1),
+                    status="stopped" if done else "moving",
+                    transitioning=not done,
+                )
+                if done:
+                    self.transition = None
+                    self.repo.set_meta("curtain_transition", None)
+            self.state = state
+            self.repo.set_meta("curtain_state", state)
+            return state
+
+    def handle(self, command: CurtainCommand, real: datetime | None = None) -> CurtainResult:
+        real = aware(real or utcnow())
+        with self.repo.transaction():
+            previous = self.repo.meta("curtain_command:" + command.command_id)
+            if previous:
+                if previous["command"] == encode(command):
+                    return decode(CurtainResult, previous["result"])
+                return CurtainResult(
+                    command.command_id,
+                    command.action_id,
+                    False,
+                    "命令識別碼已用於其他內容",
+                    self.state.boot_id,
+                    self.state.state_version,
+                )
+            self.tick(real)
+            try:
+                if command.expires_at <= real or command.expected_boot != self.state.boot_id:
+                    raise ValueError("命令過期或設備已重新啟動")
+                if command.action in {"set", "stop"}:
+                    if command.expected_state_version != self.state.state_version or command.generation < self.state.generation:
+                        raise ValueError("窗簾設定已更新，舊命令不可覆蓋")
+                    if command.action == "stop":
+                        self.transition = None
+                        self.repo.set_meta("curtain_transition", None)
+                        self.state = replace(
+                            self.state,
+                            target=self.state.position,
+                            status="stopped",
+                            transitioning=False,
+                            state_version=self.state.state_version + 1,
+                            generation=command.generation,
+                            last_command_id=command.command_id,
+                            action_id=command.action_id,
+                            fault=None,
+                        )
+                    else:
+                        target = round(float(command.target_position), 1)
+                        duration = float(command.duration_seconds)
+                        if duration > 0 and abs(self.state.position - target) > 0.05:
+                            self.transition = CurtainTransition(
+                                real,
+                                real + timedelta(seconds=duration),
+                                self.state.position,
+                                target,
+                            )
+                            self.repo.set_meta("curtain_transition", self.transition)
+                            self.state = replace(
+                                self.state,
+                                target=target,
+                                status="moving",
+                                duration_seconds=duration,
+                                transitioning=True,
+                                state_version=self.state.state_version + 1,
+                                generation=command.generation,
+                                last_command_id=command.command_id,
+                                action_id=command.action_id,
+                                fault=None,
+                            )
+                        else:
+                            self.transition = None
+                            self.repo.set_meta("curtain_transition", None)
+                            self.state = replace(
+                                self.state,
+                                position=target,
+                                target=target,
+                                status="stopped",
+                                duration_seconds=duration,
+                                transitioning=False,
+                                state_version=self.state.state_version + 1,
+                                generation=command.generation,
+                                last_command_id=command.command_id,
+                                action_id=command.action_id,
+                                fault=None,
+                            )
+                    self.repo.set_meta("curtain_state", self.state)
+                result = CurtainResult(
+                    command.command_id,
+                    command.action_id,
+                    True,
+                    "已受理；請以狀態確認",
+                    self.state.boot_id,
+                    self.state.state_version,
+                )
+            except ValueError as error:
+                result = CurtainResult(
+                    command.command_id,
+                    command.action_id,
+                    False,
+                    str(error),
+                    self.state.boot_id,
+                    self.state.state_version,
+                )
+            self.repo.set_meta("curtain_command:" + command.command_id, {"command": encode(command), "result": encode(result)})
+            return result
 
 
-@dataclass(frozen=True)
-class CurtainCommandResult:
-    command_id: str
-    device_id: str
-    accepted: bool
-    message: str
-    position: float
-    target: float
-    status: str
-    observed_at: datetime
-
+# ---------------------------------------------------------------------------
+# Controller-side state read & logical-clock schedule helpers (stored in hems.sqlite3)
+# ---------------------------------------------------------------------------
 
 def _logical_now(repo: Any, real: datetime | None = None) -> datetime:
     now_real = aware(real or utcnow())
@@ -93,124 +199,30 @@ def _logical_now(repo: Any, real: datetime | None = None) -> datetime:
     return now_real.astimezone(TAIPEI)
 
 
-def _sync_device_to_repo(repo: Any, real: datetime | None = None) -> None:
+def get_status(repo: Any = None) -> dict[str, Any] | None:
+    """Return latest reported curtain state from SQLite."""
     if repo is None:
-        return
-    now_real = aware(real or utcnow())
-    logical = _logical_now(repo, now_real)
-    snapshot = CurtainDeviceState(
-        device_id="curtain-1",
-        position=round(float(state["position"]), 1),
-        target=round(float(state["target"]), 1),
-        status=str(state["status"]),
-        duration_seconds=float(state.get("duration_seconds", 2.0)),
-        updated_at=str(state["updated_at"]),
-        observed_at=now_real,
-        logical_at=logical,
-    )
-    repo.save_device(snapshot)
+        return None
+    return repo.device(CURTAIN_ID)
 
 
-def _record_command_and_audit(
-    repo: Any,
-    *,
-    action: str,
-    audit_kind: str,
-    source: str,
-    authorization_ref: str,
-    before: dict[str, Any],
-    after: dict[str, Any],
-    message: str,
-    target_position: float | None = None,
-    duration_seconds: float | None = None,
-    extra: dict[str, Any] | None = None,
-    real: datetime | None = None,
-) -> None:
-    if repo is None:
-        return
-    now_real = aware(real or utcnow())
-    logical = _logical_now(repo, now_real)
-    cmd = CurtainCommand(
-        command_id=uuid4().hex,
-        device_id="curtain-1",
-        action=action,
-        target_position=target_position,
-        duration_seconds=duration_seconds,
-        source=source,
-        authorization_ref=authorization_ref,
-        logical_at=logical,
-    )
-    repo.save_command(cmd)
-    res = CurtainCommandResult(
-        command_id=cmd.command_id,
-        device_id="curtain-1",
-        accepted=True,
-        message=message,
-        position=round(float(after["position"]), 1),
-        target=round(float(after["target"]), 1),
-        status=str(after["status"]),
-        observed_at=now_real,
-    )
-    repo.command_result(res)
-    audit_payload: dict[str, Any] = {
-        "device_id": "curtain-1",
-        "command_id": cmd.command_id,
-        "action": action,
-        "source": source,
-        "authorization_ref": authorization_ref,
-        "logical_at": logical.isoformat(),
-        "before": {
-            "position": round(float(before["position"]), 1),
-            "target": round(float(before["target"]), 1),
-            "status": str(before["status"]),
-        },
-        "after": {
-            "position": round(float(after["position"]), 1),
-            "target": round(float(after["target"]), 1),
-            "status": str(after["status"]),
-        },
-        "message": message,
-    }
-    if extra:
-        audit_payload.update(extra)
-    repo.audit(audit_kind, audit_payload)
-
-
-def _load_state_unlocked() -> None:
-    global last_tick
-    if not STATE_FILE.exists():
-        return
+def is_fresh_in_repo(repo: Any, real: datetime | None = None) -> tuple[dict[str, Any] | None, bool]:
+    data = repo.device(CURTAIN_ID) if repo is not None else None
+    if not data:
+        return None, False
     try:
-        raw = json.loads(STATE_FILE.read_text(encoding="utf-8"))
-        if not isinstance(raw, dict):
-            return
-        prev_updated = state.get("updated_at")
-        new_updated = raw.get("updated_at")
-        if new_updated != prev_updated:
-            state["position"] = float(raw.get("position", state["position"]))
-            state["target"] = float(raw.get("target", state["target"]))
-            state["status"] = str(raw.get("status", state["status"]))
-            state["duration_seconds"] = float(raw.get("duration_seconds", 2.0))
-            state["updated_at"] = str(new_updated or datetime.now().astimezone().isoformat())
-            last_tick = monotonic()
-    except (OSError, ValueError, TypeError):
-        pass
+        state = decode(CurtainState, data)
+    except (ValueError, TypeError, KeyError):
+        return data, False
+    return data, fresh(state, aware(real or utcnow()))
 
 
-def _save_state_unlocked() -> None:
-    try:
-        STATE_FILE.parent.mkdir(parents=True, exist_ok=True)
-        temp = STATE_FILE.with_name(STATE_FILE.name + ".tmp")
-        temp.write_text(json.dumps(state, ensure_ascii=False), encoding="utf-8")
-        temp.replace(STATE_FILE)
-    except OSError:
-        pass
-
-
-def _normalize_schedule_list(raw: Any) -> dict[str, dict[str, Any]]:
-    normalized: dict[str, dict[str, Any]] = {}
+def _normalize_schedule_list(raw: Any) -> list[dict[str, Any]]:
+    if raw is None:
+        return []
     if not isinstance(raw, list):
         raise ValueError("排程資料格式錯誤")
+    normalized: list[dict[str, Any]] = []
     for item in raw:
         if not isinstance(item, dict):
             continue
@@ -223,64 +235,22 @@ def _normalize_schedule_list(raw: Any) -> dict[str, dict[str, Any]]:
             continue
         if isinstance(position, bool) or not isinstance(position, (int, float)) or not 0 <= position <= 100:
             continue
-        normalized[schedule_id] = {
-            "id": schedule_id,
-            "time": schedule_time,
-            "position": float(position),
-            "enabled": bool(item.get("enabled", True)),
-            "last_run_date": item.get("last_run_date"),
-        }
+        normalized.append(
+            {
+                "id": schedule_id,
+                "time": schedule_time,
+                "position": float(position),
+                "enabled": bool(item.get("enabled", True)),
+                "last_run_date": item.get("last_run_date"),
+            }
+        )
     return normalized
 
 
-def load_schedules(repo: Any = None) -> dict[str, dict[str, Any]]:
-    with lock:
-        if repo is not None:
-            stored = repo.meta(SCHEDULES_META_KEY)
-            if stored is not None:
-                parsed = _normalize_schedule_list(stored)
-                schedules.clear()
-                schedules.update(parsed)
-                return {k: dict(v) for k, v in schedules.items()}
-            # Fresh repository: keep empty in repo unless explicitly added.
-            schedules.clear()
-            return {}
-        schedules.clear()
-        if not DATA_FILE.exists():
-            return {}
-        try:
-            raw = json.loads(DATA_FILE.read_text(encoding="utf-8"))
-            parsed = _normalize_schedule_list(raw)
-            schedules.update(parsed)
-            return {k: dict(v) for k, v in schedules.items()}
-        except (OSError, ValueError, TypeError) as exc:
-            # Do not silently overwrite a damaged schedules file.
-            raise RuntimeError(f"無法讀取窗簾排程資料：{DATA_FILE}: {exc}") from exc
-
-
-def save_schedules(repo: Any = None) -> None:
-    """Caller must hold lock; persist to SQLite meta (authoritative when repo given) and mirror JSON."""
-    values = [dict(item) for item in schedules.values()]
-    if repo is not None:
-        repo.set_meta(SCHEDULES_META_KEY, values)
-    try:
-        DATA_FILE.parent.mkdir(parents=True, exist_ok=True)
-        temporary = DATA_FILE.with_name(DATA_FILE.name + ".tmp")
-        temporary.write_text(
-            json.dumps(values, ensure_ascii=False, indent=2),
-            encoding="utf-8",
-        )
-        temporary.replace(DATA_FILE)
-    except OSError:
-        if repo is None:
-            raise
-
-
-def list_schedules_data(repo: Any = None) -> list[dict[str, Any]]:
-    with lock:
-        if repo is not None:
-            load_schedules(repo)
-        return [dict(item) for item in schedules.values()]
+def list_schedules_data(repo: Any) -> list[dict[str, Any]]:
+    if repo is None:
+        return []
+    return _normalize_schedule_list(repo.meta(SCHEDULES_META_KEY))
 
 
 def create_schedule_entry(
@@ -288,43 +258,38 @@ def create_schedule_entry(
     position: float,
     enabled: bool = True,
     *,
-    repo: Any = None,
+    repo: Any,
     source: str = "rest_api",
     authorization_ref: str = "direct",
     real: datetime | None = None,
 ) -> dict[str, Any]:
+    if repo is None:
+        raise RuntimeError("缺少資料庫連線，無法儲存排程")
     if not isinstance(time_str, str) or not re.fullmatch(r"(?:[01]\d|2[0-3]):[0-5]\d", time_str):
         raise ValueError("時間格式錯誤，請使用 HH:MM（24 小時制）")
     if isinstance(position, bool) or not isinstance(position, (int, float)) or not 0 <= float(position) <= 100:
         raise ValueError("排程窗簾位置須為 0～100")
-    with lock:
-        if repo is not None:
-            load_schedules(repo)
-        schedule_id = uuid4().hex
+    with repo.transaction():
+        items = list_schedules_data(repo)
         item = {
-            "id": schedule_id,
+            "id": uuid4().hex,
             "time": time_str,
             "position": float(position),
             "enabled": bool(enabled),
             "last_run_date": None,
         }
-        schedules[schedule_id] = item
-        try:
-            save_schedules(repo)
-        except OSError as exc:
-            del schedules[schedule_id]
-            raise RuntimeError(f"排程儲存失敗：{exc}") from exc
-        if repo is not None:
-            repo.audit(
-                "curtain_schedule_created",
-                {
-                    "device_id": "curtain-1",
-                    "schedule": dict(item),
-                    "source": source,
-                    "authorization_ref": authorization_ref,
-                    "logical_at": _logical_now(repo, real).isoformat(),
-                },
-            )
+        items.append(item)
+        repo.set_meta(SCHEDULES_META_KEY, items)
+        repo.audit(
+            "curtain_schedule_created",
+            {
+                "device_id": CURTAIN_ID,
+                "schedule": dict(item),
+                "source": source,
+                "authorization_ref": authorization_ref,
+                "logical_at": _logical_now(repo, real).isoformat(),
+            },
+        )
         return dict(item)
 
 
@@ -333,53 +298,45 @@ def set_schedule_enabled_entry(
     schedule_id: str | None = None,
     time_str: str | None = None,
     enabled: bool | None = None,
-    repo: Any = None,
+    repo: Any,
     source: str = "rest_api",
     authorization_ref: str = "direct",
     real: datetime | None = None,
 ) -> list[dict[str, Any]]:
+    if repo is None:
+        raise RuntimeError("缺少資料庫連線，無法更新排程")
     if schedule_id is None and time_str is None:
         raise ValueError("請指定要啟用或停用的排程 ID 或時間（HH:MM）")
     if time_str is not None and (not isinstance(time_str, str) or not re.fullmatch(r"(?:[01]\d|2[0-3]):[0-5]\d", time_str)):
         raise ValueError("排程時間格式須為 HH:MM（24 小時制）")
     if enabled is not None and type(enabled) is not bool:
         raise ValueError("enabled 須為布林值")
-    with lock:
-        if repo is not None:
-            load_schedules(repo)
+    with repo.transaction():
+        items = list_schedules_data(repo)
         targets: list[dict[str, Any]] = []
         if schedule_id is not None:
-            item = schedules.get(schedule_id)
-            if item is None:
-                raise KeyError("找不到排程")
-            targets.append(item)
-        else:
-            targets = [item for item in schedules.values() if item["time"] == time_str]
+            targets = [item for item in items if item["id"] == schedule_id]
             if not targets:
-                available = "、".join(sorted({item["time"] for item in schedules.values()})) or "目前無排程"
+                raise KeyError("找不到排程")
+        else:
+            targets = [item for item in items if item["time"] == time_str]
+            if not targets:
+                available = "、".join(sorted({item["time"] for item in items})) or "目前無排程"
                 raise KeyError(f"找不到 {time_str} 的窗簾排程（現有排程：{available}）")
-        previous_states = [(item["id"], item["enabled"]) for item in targets]
         for item in targets:
             item["enabled"] = (not item["enabled"]) if enabled is None else bool(enabled)
-        try:
-            save_schedules(repo)
-        except OSError as exc:
-            for item_id, prev_enabled in previous_states:
-                if item_id in schedules:
-                    schedules[item_id]["enabled"] = prev_enabled
-            raise RuntimeError(f"排程儲存失敗：{exc}") from exc
+        repo.set_meta(SCHEDULES_META_KEY, items)
         updated = [dict(item) for item in targets]
-        if repo is not None:
-            repo.audit(
-                "curtain_schedule_toggled",
-                {
-                    "device_id": "curtain-1",
-                    "schedules": updated,
-                    "source": source,
-                    "authorization_ref": authorization_ref,
-                    "logical_at": _logical_now(repo, real).isoformat(),
-                },
-            )
+        repo.audit(
+            "curtain_schedule_toggled",
+            {
+                "device_id": CURTAIN_ID,
+                "schedules": updated,
+                "source": source,
+                "authorization_ref": authorization_ref,
+                "logical_at": _logical_now(repo, real).isoformat(),
+            },
+        )
         return updated
 
 
@@ -388,332 +345,69 @@ def delete_schedule_entry(
     schedule_id: str | None = None,
     time_str: str | None = None,
     delete_all: bool = False,
-    repo: Any = None,
+    repo: Any,
     source: str = "rest_api",
     authorization_ref: str = "direct",
     real: datetime | None = None,
 ) -> list[dict[str, Any]]:
+    if repo is None:
+        raise RuntimeError("缺少資料庫連線，無法刪除排程")
     if not delete_all and schedule_id is None and time_str is None:
         raise ValueError("請指定要刪除的排程 ID、時間（HH:MM），或指定 delete_all=true")
     if time_str is not None and (not isinstance(time_str, str) or not re.fullmatch(r"(?:[01]\d|2[0-3]):[0-5]\d", time_str)):
         raise ValueError("排程時間格式須為 HH:MM（24 小時制）")
-    with lock:
-        if repo is not None:
-            load_schedules(repo)
-        removed: list[dict[str, Any]] = []
+    with repo.transaction():
+        items = list_schedules_data(repo)
         if delete_all:
-            if not schedules:
+            if not items:
                 raise KeyError("目前沒有任何窗簾排程可刪除")
-            removed = [dict(item) for item in schedules.values()]
-            backup = dict(schedules)
-            schedules.clear()
+            removed = [dict(item) for item in items]
+            remaining: list[dict[str, Any]] = []
         elif schedule_id is not None:
-            if schedule_id not in schedules:
+            removed = [dict(item) for item in items if item["id"] == schedule_id]
+            if not removed:
                 raise KeyError("找不到排程")
-            backup = dict(schedules)
-            removed = [dict(schedules.pop(schedule_id))]
+            remaining = [item for item in items if item["id"] != schedule_id]
         else:
-            matching_ids = [sid for sid, item in schedules.items() if item["time"] == time_str]
-            if not matching_ids:
-                available = "、".join(sorted({item["time"] for item in schedules.values()})) or "目前無排程"
+            removed = [dict(item) for item in items if item["time"] == time_str]
+            if not removed:
+                available = "、".join(sorted({item["time"] for item in items})) or "目前無排程"
                 raise KeyError(f"找不到 {time_str} 的窗簾排程（現有排程：{available}）")
-            backup = dict(schedules)
-            for sid in matching_ids:
-                removed.append(dict(schedules.pop(sid)))
-        try:
-            save_schedules(repo)
-        except OSError as exc:
-            schedules.clear()
-            schedules.update(backup)
-            raise RuntimeError(f"排程儲存失敗：{exc}") from exc
-        if repo is not None:
-            repo.audit(
-                "curtain_schedule_deleted",
-                {
-                    "device_id": "curtain-1",
-                    "deleted": removed,
-                    "source": source,
-                    "authorization_ref": authorization_ref,
-                    "logical_at": _logical_now(repo, real).isoformat(),
-                },
-            )
+            remaining = [item for item in items if item["time"] != time_str]
+        repo.set_meta(SCHEDULES_META_KEY, remaining)
+        repo.audit(
+            "curtain_schedule_deleted",
+            {
+                "device_id": CURTAIN_ID,
+                "deleted": removed,
+                "source": source,
+                "authorization_ref": authorization_ref,
+                "logical_at": _logical_now(repo, real).isoformat(),
+            },
+        )
         return removed
 
 
-def tick(repo: Any = None, real: datetime | None = None) -> None:
-    """Advance the virtual curtain according to elapsed time across processes."""
-    global last_tick
-    with lock:
-        _load_state_unlocked()
-        now = monotonic()
-        elapsed = max(0.0, min(now - last_tick, 1.0))
-        try:
-            wall_elapsed = (datetime.now().astimezone() - datetime.fromisoformat(str(state["updated_at"]))).total_seconds()
-            if wall_elapsed > elapsed:
-                elapsed = min(wall_elapsed, 10.0)
-        except (ValueError, TypeError):
-            pass
-        last_tick = now
-        if state["status"] != "moving":
-            if repo is not None and repo.device("curtain-1") is None:
-                _sync_device_to_repo(repo, real)
-            return
-        distance = state["target"] - state["position"]
-        duration = state.get("duration_seconds", 2.0)
-        speed = 100.0 / max(duration, 0.1)
-        step = speed * elapsed
-        if abs(distance) <= step:
-            state["position"] = state["target"]
-            state["status"] = "stopped"
-        else:
-            state["position"] += (1 if distance > 0 else -1) * step
-        state["updated_at"] = datetime.now().astimezone().isoformat()
-        _save_state_unlocked()
-        _sync_device_to_repo(repo, real)
-
-
-def move_to(
-    position: float,
-    duration: float = 2.0,
-    *,
-    repo: Any = None,
-    source: str = "rest_api",
-    authorization_ref: str = "direct",
-    action_name: str = "set_position",
-    extra_audit: dict[str, Any] | None = None,
-    real: datetime | None = None,
-) -> dict[str, Any]:
-    tick(repo=repo, real=real)
-    with lock:
-        before = dict(state)
-        state["target"] = float(position)
-        state["duration_seconds"] = float(duration)
-        if duration <= 0 or abs(state["target"] - state["position"]) < 0.01:
-            state["position"] = state["target"]
-            state["status"] = "stopped"
-        else:
-            state["status"] = "moving"
-        state["updated_at"] = datetime.now().astimezone().isoformat()
-        _save_state_unlocked()
-        _sync_device_to_repo(repo, real)
-        after = dict(state)
-        target_round = round(float(after["target"]))
-        label = "全開 (100%)" if target_round >= 99 else "全關 (0%)" if target_round <= 1 else f"開啟 {target_round}%"
-        _record_command_and_audit(
-            repo,
-            action=action_name,
-            audit_kind="curtain_position_set",
-            source=source,
-            authorization_ref=authorization_ref,
-            before=before,
-            after=after,
-            message=f"客廳窗簾移動至 {label}",
-            target_position=float(position),
-            duration_seconds=float(duration),
-            extra=extra_audit,
-            real=real,
-        )
-        return after
-
-
-def get_status(repo: Any = None, real: datetime | None = None) -> dict[str, Any]:
-    tick(repo=repo, real=real)
-    with lock:
-        return {**state, "position": round(state["position"], 1), "target": round(state["target"], 1)}
-
-
-def stop_curtain(
-    *,
-    repo: Any = None,
-    source: str = "rest_api",
-    authorization_ref: str = "direct",
-    real: datetime | None = None,
-) -> dict[str, Any]:
-    tick(repo=repo, real=real)
-    with lock:
-        before = dict(state)
-        state["target"] = state["position"]
-        state["status"] = "stopped"
-        state["updated_at"] = datetime.now().astimezone().isoformat()
-        _save_state_unlocked()
-        _sync_device_to_repo(repo, real)
-        after = dict(state)
-        pos_round = round(float(after["position"]))
-        _record_command_and_audit(
-            repo,
-            action="stop",
-            audit_kind="curtain_stopped",
-            source=source,
-            authorization_ref=authorization_ref,
-            before=before,
-            after=after,
-            message=f"客廳窗簾已停止移動，目前位置 {pos_round}%",
-            target_position=float(after["position"]),
-            duration_seconds=0.0,
-            real=real,
-        )
-        return after
-
-
-def _extract_time_hhmm(text: str) -> str | None:
-    hhmm = re.search(r"((?:[01]\d|2[0-3]):[0-5]\d)", text)
-    if hhmm:
-        return hhmm.group(1)
-    zh = re.search(r"(早上|上午|中午|下午|晚上|晚間)?\s*(\d{1,2})\s*(?:點|時)(?:(半)|(\d{1,2})\s*分?)?", text)
-    if zh:
-        period, hour_s, half, minute_s = zh.groups()
-        hour = int(hour_s)
-        minute = 30 if half else (int(minute_s) if minute_s else 0)
-        if period in {"下午", "晚上", "晚間"} and 1 <= hour <= 11:
-            hour += 12
-        elif period in {"早上", "上午"} and hour == 12:
-            hour = 0
-        if 0 <= hour <= 23 and 0 <= minute <= 59:
-            return f"{hour:02d}:{minute:02d}"
-    return None
-
-
-def execute_command_with_summary(
-    command: str,
-    *,
-    repo: Any = None,
-    source: str = "rest_api",
-    authorization_ref: str = "direct",
-) -> tuple[str, dict[str, Any]]:
-    text = command.replace(" ", "")
-    time_str = _extract_time_hhmm(text)
-    is_schedule_intent = any(word in text for word in ("排程", "定時", "每天", "預約"))
-
-    if is_schedule_intent:
-        if any(word in text for word in ("刪除", "移除", "取消", "清空")):
-            delete_all = any(word in text for word in ("全部", "所有", "清空"))
-            try:
-                removed = delete_schedule_entry(
-                    time_str=None if delete_all else time_str,
-                    delete_all=delete_all,
-                    repo=repo,
-                    source=source,
-                    authorization_ref=authorization_ref,
-                )
-            except KeyError as err:
-                raise ValueError(str(err).strip("'\"")) from err
-            times = "、".join(item["time"] for item in removed)
-            return f"已刪除客廳窗簾排程（{times}）。", get_status(repo=repo)
-
-        if any(word in text for word in ("停用", "關閉排程", "暫停", "關掉排程", "不用")):
-            try:
-                updated = set_schedule_enabled_entry(
-                    time_str=time_str,
-                    enabled=False,
-                    repo=repo,
-                    source=source,
-                    authorization_ref=authorization_ref,
-                )
-            except KeyError as err:
-                raise ValueError(str(err).strip("'\"")) from err
-            times = "、".join(item["time"] for item in updated)
-            return f"已停用客廳窗簾排程（{times}）。", get_status(repo=repo)
-
-        if any(word in text for word in ("啟用", "恢復", "重新開啟", "開啟排程", "打開排程")):
-            try:
-                updated = set_schedule_enabled_entry(
-                    time_str=time_str,
-                    enabled=True,
-                    repo=repo,
-                    source=source,
-                    authorization_ref=authorization_ref,
-                )
-            except KeyError as err:
-                raise ValueError(str(err).strip("'\"")) from err
-            times = "、".join(item["time"] for item in updated)
-            return f"已啟用客廳窗簾排程（{times}）。", get_status(repo=repo)
-
-        if time_str:
-            target_pos = 100.0
-            if any(word in text for word in ("半開", "一半", "50%")):
-                target_pos = 50.0
-            elif any(word in text for word in ("全關", "關閉", "關上", "拉上", "0%")):
-                target_pos = 0.0
-            else:
-                pct = re.search(r"(\d{1,3})%", text)
-                if pct:
-                    target_pos = float(min(100, int(pct.group(1))))
-            create_schedule_entry(
-                time_str,
-                target_pos,
-                enabled=True,
-                repo=repo,
-                source=source,
-                authorization_ref=authorization_ref,
-            )
-            return (
-                f"已為客廳窗簾新增每日 {time_str} 排程（目標位置 {round(target_pos)}%）。",
-                get_status(repo=repo),
-            )
-
-    if any(word in text for word in ("停止", "暫停", "停下")):
-        st = stop_curtain(repo=repo, source=source, authorization_ref=authorization_ref)
-        return f"客廳窗簾已停止移動，目前位置 {round(float(st['position']))}%。", st
-    if any(word in text for word in ("半開", "一半", "半關")):
-        st = move_to(50, repo=repo, source=source, authorization_ref=authorization_ref)
-        return "客廳窗簾已執行指令：移動至 開啟 50%。", st
-    pct_match = re.search(r"(\d{1,3})\s*(?:%|％|成)", text)
-    if pct_match:
-        raw_val = int(pct_match.group(1))
-        if "成" in pct_match.group(0) and raw_val <= 10:
-            raw_val *= 10
-        target = min(100, raw_val)
-        st = move_to(target, repo=repo, source=source, authorization_ref=authorization_ref)
-        label = "全開 (100%)" if target >= 99 else "全關 (0%)" if target <= 1 else f"開啟 {target}%"
-        return f"客廳窗簾已執行指令：移動至 {label}。", st
-    if any(word in text for word in ("全開", "打開", "開啟", "拉開", "開窗簾")):
-        st = move_to(100, repo=repo, source=source, authorization_ref=authorization_ref)
-        return "客廳窗簾已執行指令：移動至 全開 (100%)。", st
-    if any(word in text for word in ("全關", "關閉", "關上", "拉上", "關窗簾", "關掉")):
-        st = move_to(0, repo=repo, source=source, authorization_ref=authorization_ref)
-        return "客廳窗簾已執行指令：移動至 全關 (0%)。", st
-    raise ValueError("無法辨識窗簾指令")
-
-
-def execute_command(
-    command: str,
-    *,
-    repo: Any = None,
-    source: str = "rest_api",
-    authorization_ref: str = "direct",
-) -> dict[str, Any]:
-    _msg, st = execute_command_with_summary(
-        command,
-        repo=repo,
-        source=source,
-        authorization_ref=authorization_ref,
-    )
-    return st
-
-
 def evaluate_due_schedules(repo: Any, real: datetime | None = None) -> list[dict[str, Any]]:
-    """Evaluate curtain daily schedules against `repo.clock()` logical time (supports 1x–100x demo speeds).
-
-    Uses interval scanning `(last_logical_at, logical_now]` so high clock speeds (e.g. 60x, where
-    1 real second advances 60 logical seconds) never skip over a scheduled HH:MM boundary.
-    """
+    """Evaluate enabled curtain schedules against `repo.clock()` and enqueue durable requests."""
+    if repo is None:
+        return []
     now_real = aware(real or utcnow())
     clock = repo.clock()
     logical_now = clock.now(now_real).astimezone(TAIPEI)
-
     triggered: list[dict[str, Any]] = []
-    with lock:
-        load_schedules(repo)
-        scheduler_state = repo.meta(SCHEDULER_STATE_KEY)
-        if not isinstance(scheduler_state, dict) or scheduler_state.get("clock_id") != clock.clock_id:
-            if isinstance(scheduler_state, dict) and scheduler_state.get("clock_id"):
+
+    with repo.transaction():
+        items = list_schedules_data(repo)
+        meta = repo.meta(SCHEDULER_STATE_KEY)
+        if not isinstance(meta, dict) or meta.get("clock_id") != clock.clock_id:
+            if isinstance(meta, dict) and meta.get("clock_id") != clock.clock_id:
                 repo.audit(
                     "curtain_scheduler_clock_reset",
                     {
-                        "device_id": "curtain-1",
-                        "previous_clock_id": scheduler_state.get("clock_id"),
-                        "clock_id": clock.clock_id,
-                        "speed": clock.speed,
+                        "device_id": CURTAIN_ID,
+                        "previous_clock_id": meta.get("clock_id"),
+                        "new_clock_id": clock.clock_id,
                         "logical_now": logical_now.isoformat(),
                     },
                 )
@@ -724,7 +418,7 @@ def evaluate_due_schedules(repo: Any, real: datetime | None = None) -> list[dict
             return []
 
         try:
-            last_logical = datetime.fromisoformat(str(scheduler_state["last_logical_at"])).astimezone(TAIPEI)
+            last_logical = datetime.fromisoformat(str(meta["last_logical_at"])).astimezone(TAIPEI)
         except (KeyError, ValueError, TypeError):
             repo.set_meta(
                 SCHEDULER_STATE_KEY,
@@ -735,57 +429,47 @@ def evaluate_due_schedules(repo: Any, real: datetime | None = None) -> list[dict
         if logical_now <= last_logical:
             return []
 
-        # Collect candidate calendar dates covered by (last_logical, logical_now] (capped to 2 days).
-        start_date = max(last_logical.date(), logical_now.date() - timedelta(days=1))
-        days: list[Any] = []
-        cursor_date = start_date
-        while cursor_date <= logical_now.date():
-            days.append(cursor_date)
-            cursor_date += timedelta(days=1)
+        start_day = last_logical.date()
+        end_day = logical_now.date()
+        candidate_days: list[datetime] = []
+        day_cursor = start_day
+        while day_cursor <= end_day and len(candidate_days) <= 7:
+            candidate_days.append(datetime(day_cursor.year, day_cursor.month, day_cursor.day, tzinfo=TAIPEI))
+            day_cursor += timedelta(days=1)
 
-        due_entries: list[tuple[datetime, str, dict[str, Any]]] = []
-        for item in schedules.values():
+        due_events: list[tuple[datetime, str, dict[str, Any]]] = []
+        for item in items:
             if not item.get("enabled"):
                 continue
-            hour_s, minute_s = item["time"].split(":")
-            hour, minute = int(hour_s), int(minute_s)
-            for day in days:
-                day_iso = day.isoformat()
-                if item.get("last_run_date") == day_iso:
-                    continue
-                scheduled_dt = datetime(day.year, day.month, day.day, hour, minute, tzinfo=TAIPEI)
-                if last_logical < scheduled_dt <= logical_now:
-                    due_entries.append((scheduled_dt, day_iso, item))
+            hh_str, mm_str = item["time"].split(":")
+            hh, mm = int(hh_str), int(mm_str)
+            for day_dt in candidate_days:
+                scheduled_dt = day_dt.replace(hour=hh, minute=mm, second=0, microsecond=0)
+                day_iso = day_dt.date().isoformat()
+                if last_logical < scheduled_dt <= logical_now and item.get("last_run_date") != day_iso:
+                    due_events.append((scheduled_dt, day_iso, item))
 
-        due_entries.sort(key=lambda entry: entry[0])
-        for scheduled_dt, day_iso, item in due_entries:
-            previous_run = item.get("last_run_date")
+        due_events.sort(key=lambda entry: entry[0])
+        for scheduled_dt, day_iso, item in due_events:
             item["last_run_date"] = day_iso
-            try:
-                save_schedules(repo)
-            except OSError:
-                item["last_run_date"] = previous_run
-                continue
-            move_to(
-                item["position"],
-                repo=repo,
-                source="curtain_schedule",
-                authorization_ref=f"schedule:{item['id']}",
-                action_name="schedule_trigger",
-                extra_audit={
-                    "schedule_id": item["id"],
-                    "scheduled_time": item["time"],
-                    "scheduled_for": scheduled_dt.isoformat(),
-                    "clock_id": clock.clock_id,
-                    "clock_speed": clock.speed,
+            req_id = sha256(f"curtain-schedule:{item['id']}:{day_iso}:{clock.clock_id}".encode()).hexdigest()
+            repo.submit(
+                req_id,
+                "curtain_position",
+                {
+                    "device_id": CURTAIN_ID,
+                    "position": float(item["position"]),
+                    "duration_seconds": 2.0,
+                    "source": "curtain_scheduler",
+                    "authorization_ref": f"schedule:{item['id']}@{day_iso}",
                 },
-                real=now_real,
             )
             repo.audit(
                 "curtain_schedule_triggered",
                 {
-                    "device_id": "curtain-1",
+                    "device_id": CURTAIN_ID,
                     "schedule_id": item["id"],
+                    "request_id": req_id,
                     "time": item["time"],
                     "position": item["position"],
                     "scheduled_for": scheduled_dt.isoformat(),
@@ -796,6 +480,8 @@ def evaluate_due_schedules(repo: Any, real: datetime | None = None) -> list[dict
             )
             triggered.append(dict(item))
 
+        if triggered:
+            repo.set_meta(SCHEDULES_META_KEY, items)
         repo.set_meta(
             SCHEDULER_STATE_KEY,
             {"clock_id": clock.clock_id, "last_logical_at": logical_now.isoformat()},
@@ -803,63 +489,103 @@ def evaluate_due_schedules(repo: Any, real: datetime | None = None) -> list[dict
     return triggered
 
 
-def scheduler_loop():
-    """Fallback standalone scheduler loop when curtain.py is run independently without control.py."""
-    while not stop_event.is_set():
-        now = datetime.now().astimezone()
-        minute = now.strftime("%H:%M")
-        today = now.date().isoformat()
-        with lock:
-            for item in schedules.values():
-                if not item["enabled"] or item["time"] != minute:
-                    continue
-                if item.get("last_run_date") == today:
-                    continue
-                previous_run = item.get("last_run_date")
-                item["last_run_date"] = today
-                try:
-                    save_schedules()
-                except OSError as exc:
-                    item["last_run_date"] = previous_run
-                    print(f"[Curtain scheduler] 儲存排程執行紀錄失敗：{exc}", flush=True)
-                    continue
-                move_to(item["position"])
-                print(f"[Curtain scheduler] {now.isoformat()} 排程觸發：{item['id']} -> {item['position']}%", flush=True)
-        stop_event.wait(1.0)
+# ---------------------------------------------------------------------------
+# Deterministic NL parser (used by offline fallback & compat command endpoint)
+# ---------------------------------------------------------------------------
+
+def _extract_time_hhmm(text: str) -> str | None:
+    m = re.search(r"(?<!\d)([01]?\d|2[0-3])\s*[:：]\s*([0-5]\d)(?!\d)", text)
+    if m:
+        return f"{int(m.group(1)):02d}:{int(m.group(2)):02d}"
+    m = re.search(r"(早上|上午|清晨|凌晨|中午|下午|傍晚|晚上|晚間)?\s*(\d{1,2})\s*(?:點|时|時)(?:\s*(半|(\d{1,2})\s*分?))?", text)
+    if m:
+        period, hour_s, half_or_min, min_s = m.groups()
+        hour = int(hour_s)
+        minute = 30 if half_or_min == "半" else int(min_s) if min_s else 0
+        if period in {"下午", "傍晚", "晚上", "晚間"} and 1 <= hour < 12:
+            hour += 12
+        elif period == "中午" and 1 <= hour <= 5:
+            hour += 12
+        elif period == "凌晨" and hour == 12:
+            hour = 0
+        if 0 <= hour <= 23 and 0 <= minute <= 59:
+            return f"{hour:02d}:{minute:02d}"
+    return None
 
 
-_scheduler_thread: Thread | None = None
+def parse_curtain_command(text: str) -> dict[str, Any]:
+    """Parse deterministic curtain command into a structured action dict."""
+    cleaned = text.strip()
+    if not cleaned:
+        raise ValueError("請輸入窗簾指令")
+    normalized = cleaned.lower()
+
+    # Schedule deletion
+    if re.search(r"刪除|移除|取消|清除", normalized) and re.search(r"排程|定時|鬧鐘|schedule", normalized):
+        if re.search(r"全部|所有|all", normalized):
+            return {"kind": "curtain_schedule_delete", "delete_all": True}
+        hhmm = _extract_time_hhmm(cleaned)
+        if hhmm:
+            return {"kind": "curtain_schedule_delete", "time": hhmm}
+        raise ValueError("請指定要刪除的排程時間（例如 07:00）或說明刪除全部排程")
+
+    # Schedule toggle
+    if re.search(r"停用|關閉|暫停|啟用|開啟|打開", normalized) and re.search(r"排程|定時|schedule", normalized):
+        enable = bool(re.search(r"啟用|開啟|打開", normalized)) and not bool(re.search(r"停用|暫停", normalized))
+        hhmm = _extract_time_hhmm(cleaned)
+        if hhmm:
+            return {"kind": "curtain_schedule_toggle", "time": hhmm, "enabled": enable}
+        raise ValueError("請指定要啟用或停用的排程時間（例如 07:00）")
+
+    # Schedule creation
+    if re.search(r"排程|定時|每天|每日|schedule", normalized):
+        hhmm = _extract_time_hhmm(cleaned)
+        if not hhmm:
+            raise ValueError("新增窗簾排程需要明確時間，例如 07:00 或晚上 8 點")
+        pct_match = re.search(r"(\d{1,3})\s*%", cleaned)
+        if pct_match:
+            pos = float(pct_match.group(1))
+        elif re.search(r"半開|一半|half", normalized):
+            pos = 50.0
+        elif re.search(r"關|拉上|遮光|close", normalized):
+            pos = 0.0
+        else:
+            pos = 100.0
+        if not 0 <= pos <= 100:
+            raise ValueError("排程窗簾位置須為 0～100")
+        return {"kind": "curtain_schedule_create", "time": hhmm, "position": pos, "enabled": True}
+
+    # Immediate stop
+    if re.search(r"停止|停住|停下|stop", normalized):
+        return {"kind": "curtain_stop"}
+
+    # Explicit percentage
+    pct_match = re.search(r"(\d{1,3})\s*%", cleaned)
+    if pct_match:
+        pos = float(pct_match.group(1))
+        if not 0 <= pos <= 100:
+            raise ValueError("窗簾位置須為 0～100")
+        return {"kind": "curtain_position", "position": pos, "duration_seconds": 2.0}
+
+    if re.search(r"半開|一半|half", normalized):
+        return {"kind": "curtain_position", "position": 50.0, "duration_seconds": 2.0}
+    if re.search(r"微開|開一點|透一點", normalized):
+        return {"kind": "curtain_position", "position": 30.0, "duration_seconds": 2.0}
+    if re.search(r"全關|關窗簾|關掉窗簾|拉上|遮光|刺眼|close", normalized):
+        return {"kind": "curtain_position", "position": 0.0, "duration_seconds": 2.0}
+    if re.search(r"全開|開窗簾|打開窗簾|拉開|透光|open", normalized):
+        return {"kind": "curtain_position", "position": 100.0, "duration_seconds": 2.0}
+
+    raise ValueError("無法辨識窗簾指令，可嘗試：全開、半開、關窗簾、調到 60%、停止，或設定 07:00 開窗簾排程")
 
 
-def ensure_scheduler_started() -> None:
-    global _scheduler_thread
-    with lock:
-        if not schedules:
-            try:
-                load_schedules()
-            except RuntimeError:
-                pass
-        if _scheduler_thread is None or not _scheduler_thread.is_alive():
-            stop_event.clear()
-            _scheduler_thread = Thread(target=scheduler_loop, name="curtain-scheduler", daemon=True)
-            _scheduler_thread.start()
-
-
-@asynccontextmanager
-async def lifespan(_app: FastAPI):
-    load_schedules()
-    ensure_scheduler_started()
-    try:
-        yield
-    finally:
-        stop_event.set()
-        if _scheduler_thread is not None:
-            _scheduler_thread.join(timeout=3)
-
+# ---------------------------------------------------------------------------
+# Same-origin compat router (all mutations go through durable `requests` or repo)
+# ---------------------------------------------------------------------------
 
 class PositionRequest(BaseModel):
     position: float = Field(ge=0, le=100)
-    duration_seconds: float = Field(default=2, ge=0, le=120)
+    duration_seconds: float = Field(default=2.0, ge=0, le=120)
 
 
 class SceneRequest(BaseModel):
@@ -877,59 +603,97 @@ class ScheduleRequest(BaseModel):
 
 
 def create_curtain_router(repo: Any = None) -> APIRouter:
-    """Create the `/api/curtain` router, optionally bound to the shared SQLite Repository for durable logs."""
+    """Create `/api/curtain` router backed by SQLite state and durable request queue."""
     api_router = APIRouter(prefix="/api/curtain", tags=["curtain"])
 
     @api_router.get("/health")
     def health():
-        return {"service": "Virtual Curtain Agent", "status": "online"}
+        state, is_fresh = is_fresh_in_repo(repo)
+        return {"service": "Virtual Curtain", "status": "online" if is_fresh else "stale", "fresh": is_fresh, "state": state}
 
     @api_router.get("/status")
     def curtain_status():
-        return get_status(repo=repo)
+        state, is_fresh = is_fresh_in_repo(repo)
+        if state is None:
+            return {"device_id": CURTAIN_ID, "position": 0.0, "target": 0.0, "status": "stopped", "fresh": False}
+        return {**state, "fresh": is_fresh}
 
-    @api_router.post("/position")
+    @api_router.post("/position", status_code=202)
     def curtain_position(request: PositionRequest):
-        return move_to(
-            request.position,
-            request.duration_seconds,
-            repo=repo,
-            source="rest_api",
-            authorization_ref="rest:/api/curtain/position",
+        if repo is None:
+            raise HTTPException(503, "控制服務資料庫未連接")
+        req_id = f"compat-curtain-{uuid4().hex}"
+        repo.submit(
+            req_id,
+            "curtain_position",
+            {
+                "device_id": CURTAIN_ID,
+                "position": float(request.position),
+                "duration_seconds": float(request.duration_seconds),
+                "source": "api_compat",
+                "authorization_ref": "rest:/api/curtain/position",
+            },
         )
+        return {"request_id": req_id, "status": "pending", "device_id": CURTAIN_ID, "target": float(request.position)}
 
-    @api_router.post("/stop")
+    @api_router.post("/stop", status_code=202)
     def curtain_stop():
-        return stop_curtain(
-            repo=repo,
-            source="rest_api",
-            authorization_ref="rest:/api/curtain/stop",
+        if repo is None:
+            raise HTTPException(503, "控制服務資料庫未連接")
+        req_id = f"compat-curtain-{uuid4().hex}"
+        repo.submit(
+            req_id,
+            "curtain_stop",
+            {
+                "device_id": CURTAIN_ID,
+                "source": "api_compat",
+                "authorization_ref": "rest:/api/curtain/stop",
+            },
         )
+        return {"request_id": req_id, "status": "pending", "device_id": CURTAIN_ID}
 
-    @api_router.post("/scene")
+    @api_router.post("/scene", status_code=202)
     def curtain_scene(request: SceneRequest):
-        scenes = {"open": 100, "half": 50, "close": 0}
+        if repo is None:
+            raise HTTPException(503, "控制服務資料庫未連接")
+        scenes = {"open": 100.0, "half": 50.0, "close": 0.0}
         if request.scene not in scenes:
-            raise HTTPException(status_code=400, detail="場景僅支援 open、half、close")
-        return move_to(
-            scenes[request.scene],
-            repo=repo,
-            source="rest_api",
-            authorization_ref=f"rest:/api/curtain/scene:{request.scene}",
-            action_name=f"scene:{request.scene}",
+            raise HTTPException(400, "場景僅支援 open、half、close")
+        req_id = f"compat-curtain-{uuid4().hex}"
+        repo.submit(
+            req_id,
+            "curtain_scene",
+            {
+                "device_id": CURTAIN_ID,
+                "scene": request.scene,
+                "duration_seconds": 2.0,
+                "source": "api_compat",
+                "authorization_ref": f"rest:/api/curtain/scene:{request.scene}",
+            },
         )
+        return {"request_id": req_id, "status": "pending", "device_id": CURTAIN_ID, "target": scenes[request.scene]}
 
-    @api_router.post("/command")
+    @api_router.post("/command", status_code=202)
     def curtain_command(request: CommandRequest):
+        if repo is None:
+            raise HTTPException(503, "控制服務資料庫未連接")
         try:
-            return execute_command(
-                request.command,
-                repo=repo,
-                source="rest_api",
-                authorization_ref="rest:/api/curtain/command",
-            )
+            parsed = parse_curtain_command(request.command)
         except ValueError as error:
-            raise HTTPException(status_code=400, detail=str(error)) from error
+            raise HTTPException(400, str(error)) from error
+        kind = parsed["kind"]
+        payload = {k: v for k, v in parsed.items() if k != "kind"}
+        payload.update(
+            device_id=CURTAIN_ID,
+            source="api_compat",
+            authorization_ref="rest:/api/curtain/command",
+        )
+        req_id = f"compat-curtain-{uuid4().hex}"
+        repo.submit(req_id, kind, payload)
+        resp: dict[str, Any] = {"request_id": req_id, "kind": kind, "status": "pending", "device_id": CURTAIN_ID}
+        if "position" in payload:
+            resp["target"] = payload["position"]
+        return resp
 
     @api_router.get("/schedules")
     def list_schedules():
@@ -947,9 +711,9 @@ def create_curtain_router(repo: Any = None) -> APIRouter:
                 authorization_ref="rest:/api/curtain/schedules",
             )
         except ValueError as error:
-            raise HTTPException(status_code=400, detail=str(error)) from error
+            raise HTTPException(400, str(error)) from error
         except RuntimeError as error:
-            raise HTTPException(status_code=500, detail=str(error)) from error
+            raise HTTPException(500, str(error)) from error
 
     @api_router.delete("/schedules/{schedule_id}")
     def delete_schedule(schedule_id: str):
@@ -962,9 +726,9 @@ def create_curtain_router(repo: Any = None) -> APIRouter:
             )
             return {"success": True, "message": "排程已刪除"}
         except KeyError as error:
-            raise HTTPException(status_code=404, detail=str(error).strip("'\"")) from error
+            raise HTTPException(404, str(error).strip("'\"")) from error
         except RuntimeError as error:
-            raise HTTPException(status_code=500, detail=str(error)) from error
+            raise HTTPException(500, str(error)) from error
 
     @api_router.post("/schedules/{schedule_id}/toggle")
     def toggle_schedule(schedule_id: str):
@@ -978,41 +742,41 @@ def create_curtain_router(repo: Any = None) -> APIRouter:
             )
             return updated[0]
         except KeyError as error:
-            raise HTTPException(status_code=404, detail=str(error).strip("'\"")) from error
+            raise HTTPException(404, str(error).strip("'\"")) from error
         except RuntimeError as error:
-            raise HTTPException(status_code=500, detail=str(error)) from error
+            raise HTTPException(500, str(error)) from error
 
     return api_router
 
 
-def create_schedule(request: ScheduleRequest):
-    """Backward-compatible helper for standalone callers."""
-    try:
-        return create_schedule_entry(request.time, request.position, enabled=request.enabled)
-    except ValueError as error:
-        raise HTTPException(status_code=400, detail=str(error)) from error
-    except RuntimeError as error:
-        raise HTTPException(status_code=500, detail=str(error)) from error
+def main():
+    logging.basicConfig(level=logging.INFO)
+    settings, hems = Settings.from_env(), HemsSettings.from_env()
+    path = os.getenv("HEMS_CURTAIN_DB", str(hems.device_database) + ".curtain")
+    other_dbs = {
+        os.path.abspath(hems.database),
+        os.path.abspath(hems.device_database),
+        os.path.abspath(os.getenv("HEMS_AC_DB", str(hems.device_database) + ".ac")),
+        os.path.abspath(os.getenv("HEMS_BULB_DB", str(hems.device_database) + ".bulb")),
+        os.path.abspath(os.getenv("HEMS_TV_DB", str(hems.device_database) + ".tv")),
+    }
+    if os.path.abspath(path) in other_dbs:
+        raise ValueError("窗簾、電視、燈泡、冷氣、洗衣與控制資料庫須分開")
+    with service_lock(path + ".lock"):
+        curtain = VirtualCurtain(Repository(path))
+        transport = WasherTransport(settings, hems.mqtt_root, "device", CURTAIN_ID)
+        transport.start()
+        try:
+            while True:
+                for _, command in transport.drain():
+                    transport.publish("result", curtain.handle(command))
+                transport.publish("state", curtain.tick())
+                time.sleep(1)
+        except KeyboardInterrupt:
+            pass
+        finally:
+            transport.stop()
 
 
-router = create_curtain_router(repo=None)
-
-app = FastAPI(
-    title="Virtual Curtain Agent",
-    description="Independent virtual curtain control API",
-    version="1.2.0",
-    lifespan=lifespan,
-)
-app.add_middleware(
-    CORSMiddleware,
-    allow_origins=[
-        "http://localhost:5173",
-        "http://127.0.0.1:5173",
-        "http://localhost:8502",
-        "http://127.0.0.1:8502",
-    ],
-    allow_credentials=False,
-    allow_methods=["*"],
-    allow_headers=["*"],
-)
-app.include_router(router)
+if __name__ == "__main__":
+    main()

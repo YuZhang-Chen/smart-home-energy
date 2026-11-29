@@ -20,7 +20,7 @@ class MatterHub:
     def __init__(self, repo, settings, hems):
         self.repo, self.settings, self.hems = repo, settings, hems
         self.process = None
-        self.health, self.queues = {}, {d: Queue(maxsize=1000) for d in ("washer-1", "ac-1", "bulb-1")}
+        self.health, self.queues = {}, {d: Queue(maxsize=1000) for d in ("washer-1", "ac-1", "bulb-1", "curtain-1", "tv-1")}
         self.lock, self.users = threading.RLock(), 0
         self.thread = None
         self.log = None
@@ -57,6 +57,12 @@ class MatterHub:
                     if device == "bulb-1":
                         from smart_home_energy.devices.bulb.domain import BulbState, BulbResult
                         cls = BulbState if kind == "state" else BulbResult
+                    elif device == "curtain-1":
+                        from smart_home_energy.devices.curtain.domain import CurtainState, CurtainResult
+                        cls = CurtainState if kind == "state" else CurtainResult
+                    elif device == "tv-1":
+                        from smart_home_energy.devices.tv.domain import TVState, TVResult
+                        cls = TVState if kind == "state" else TVResult
                     elif device == "ac-1":
                         from smart_home_energy.devices.ac.service import ACState
                         cls = ACState if kind == "state" else CommandResult

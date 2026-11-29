@@ -29,35 +29,31 @@ def create_app(repo: Repository | None = None, hems: HemsSettings | None = None,
     @app.get("/api/home")
     def home():
         from smart_home_energy.devices.curtain import service as curtain
-        from smart_home_energy.devices.tv import service as tv
         from smart_home_energy.control.lighting_runner import lighting_summary
         with repo.transaction():
             clock, real = repo.clock(), utcnow()
             devices = {}
-            for identifier in ("ac-1", "washer-1", "bulb-1"):
+            for identifier in ("ac-1", "washer-1", "bulb-1", "curtain-1", "tv-1"):
                 state = repo.device(identifier)
-                fresh = bool(state and -2 <= (real - datetime.fromisoformat(state["observed_at"])).total_seconds() <= 10)
+                fresh = False
+                if state and state.get("observed_at"):
+                    try:
+                        age = (real - datetime.fromisoformat(state["observed_at"])).total_seconds()
+                        fresh = -2 <= age <= 10
+                    except (TypeError, ValueError):
+                        fresh = False
+                is_scheduled_device = identifier in {"ac-1", "washer-1"}
                 entry = {
-                    "state": state, "fresh": fresh,
-                    "active_task": encode(repo.active_task(identifier)) if identifier != "bulb-1" else None,
-                    "latest_task": encode(repo.latest_task(identifier)) if identifier != "bulb-1" else None,
+                    "state": state,
+                    "fresh": fresh,
+                    "active_task": encode(repo.active_task(identifier)) if is_scheduled_device else None,
+                    "latest_task": encode(repo.latest_task(identifier)) if is_scheduled_device else None,
                 }
                 if identifier == "bulb-1":
                     entry["automation"] = lighting_summary(repo, real)
+                elif identifier == "curtain-1":
+                    entry["schedules"] = curtain.list_schedules_data(repo)
                 devices[identifier] = entry
-            devices["curtain-1"] = {
-                "state": curtain.get_status(repo=repo),
-                "fresh": True,
-                "active_task": None,
-                "latest_task": None,
-                "schedules": curtain.list_schedules_data(repo),
-            }
-            devices["tv-1"] = {
-                "state": tv.get_status(repo=repo),
-                "fresh": True,
-                "active_task": None,
-                "latest_task": None,
-            }
             return {"server_time": real.isoformat(), "clock": {"now": clock.now(real).isoformat(),
                     "speed": clock.speed, "clock_id": clock.clock_id}, "devices": devices,
                     "preferences": preferences(repo), "program": encode(hems.program())}
@@ -93,6 +89,7 @@ def create_app(repo: Repository | None = None, hems: HemsSettings | None = None,
 
     @app.get("/api/assistant")
     def assistant_state():
+        from smart_home_energy.http_api.agui import extract_cards_from_events
         stored_messages = repo.assistant_messages("home")
         messages = []
         for message in stored_messages:
@@ -100,15 +97,29 @@ def create_app(repo: Repository | None = None, hems: HemsSettings | None = None,
                 messages.append(message)
                 continue
             run_id = message["id"].split(":", 1)[1]
-            cards = [row["payload"] for row in repo.assistant_events(run_id, 0) if row["payload"].get("kind") in {"task_card", "light_card"}]
+            cards = extract_cards_from_events(repo.assistant_events(run_id, 0))
             if cards:
-                message["toolCalls"] = [{"id": card["tool_call_id"], "type": "function", "function": {
-                    "name": "render_light_card" if card["kind"] == "light_card" else "render_task_card",
-                    "arguments": json.dumps({"request_id": card["request_id"]} if card["kind"] == "light_card" else {"task_id": card["task_id"], "version": card["version"], "device_id": card["device_id"]}, separators=(",", ":"))}}
-                    for card in cards]
+                message["toolCalls"] = [
+                    {
+                        "id": card["tool_call_id"],
+                        "type": "function",
+                        "function": {
+                            "name": card["tool_name"],
+                            "arguments": card["arguments"],
+                        },
+                    }
+                    for card in cards
+                ]
             messages.append(message)
-            messages.extend({"id": f"tool:{card['tool_call_id']}", "role": "tool", "toolCallId": card["tool_call_id"],
-                             "content": "燈泡動作狀態以設備回報為準。" if card["kind"] == "light_card" else "此為資料庫中已保存的設備計畫；執行仍須依核准卡片操作。"} for card in cards)
+            messages.extend(
+                {
+                    "id": f"tool:{card['tool_call_id']}",
+                    "role": "tool",
+                    "toolCallId": card["tool_call_id"],
+                    "content": card["tool_content"],
+                }
+                for card in cards
+            )
         with repo.transaction() as db:
             runs = [dict(row) for row in db.execute("SELECT id,message_id,root_id,status,response,created,updated FROM assistant_runs ORDER BY created DESC LIMIT 100")]
         active = next((r for r in runs if r["status"] in {"pending", "running"}), None)
@@ -230,10 +241,16 @@ def create_app(repo: Repository | None = None, hems: HemsSettings | None = None,
         if row is None:
             raise HTTPException(404, "找不到請求")
         result = {"request_id": row["id"], "kind": row["kind"], "status": row["status"], "result": row["result"]}
+        payload = json.loads(row["payload"])
         if row["kind"] == "set_bulb":
             result["action"] = repo.bulb_action(request_id)
-            payload = json.loads(row["payload"])
             result["target"] = {key: payload[key] for key in ("power", "brightness_percent", "kelvin") if payload.get(key) is not None}
+        elif row["kind"] == "tv_control":
+            result["action"] = repo.device_action(request_id)
+            result["target"] = {key: payload[key] for key in ("power", "volume", "muted", "input", "playback") if payload.get(key) is not None}
+        elif row["kind"] in {"curtain_position", "curtain_stop", "curtain_scene"}:
+            result["action"] = repo.device_action(request_id)
+            result["target"] = {key: payload[key] for key in ("position", "scene", "duration_seconds") if payload.get(key) is not None}
         return result
 
     @app.post("/api/asr/transcribe")

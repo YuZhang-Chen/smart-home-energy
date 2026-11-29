@@ -2,7 +2,7 @@
 
 import asyncio
 from dataclasses import replace
-from datetime import datetime, timedelta
+from datetime import timedelta
 import json
 from pathlib import Path
 import sys
@@ -12,17 +12,26 @@ import unittest
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from smart_home_energy.devices.curtain import service as curtain
-from smart_home_energy.devices.tv import service as tv
+from smart_home_energy.agents.orchestrator import (
+    explicit_ac_request,
+    explicit_ac_stop_request,
+    is_explicit_curtain_only_request,
+    is_explicit_tv_only_request,
+    run_household,
+)
+from smart_home_energy.agents.specialists.light_agent import is_explicit_light_only_request
+from smart_home_energy.control.bulb_controller import BulbController
+from smart_home_energy.control.curtain_controller import CurtainController
+from smart_home_energy.control.tv_controller import TVController
+from smart_home_energy.core.config import HemsSettings
+from smart_home_energy.core.domain import utcnow
 from smart_home_energy.devices.ac.service import VirtualAC
 from smart_home_energy.devices.bulb.service import VirtualBulb
-from smart_home_energy.control.bulb_controller import BulbController
-from smart_home_energy.core.config import HemsSettings
-from smart_home_energy.core.domain import TAIPEI, utcnow
-from smart_home_energy.agents.specialists.light_agent import is_explicit_light_only_request
-from smart_home_energy.agents.orchestrator import explicit_ac_request, explicit_ac_stop_request, is_explicit_curtain_only_request, is_explicit_tv_only_request, run_household
-from smart_home_energy.storage.repository import Repository
+from smart_home_energy.devices.curtain import service as curtain
+from smart_home_energy.devices.curtain.service import VirtualCurtain
+from smart_home_energy.devices.tv.service import VirtualTV
 from smart_home_energy.devices.washer.service import Washer
+from smart_home_energy.storage.repository import Repository
 from test_agent import FakeModel, action
 from test_control import FakeTransport
 
@@ -34,17 +43,8 @@ class MultiDeviceCollaborationTests(unittest.TestCase):
         self.repo = Repository(self.directory / "hems.db")
         self.hems = replace(HemsSettings.from_env(), database=str(self.directory / "hems.db"), agent_requests=15)
         self.real = utcnow()
-        self._orig_curtain_data = curtain.DATA_FILE
-        self._orig_curtain_state = curtain.STATE_FILE
-        self._orig_tv_data = tv.DATA_FILE
-        curtain.DATA_FILE = self.directory / "curtain_schedules.json"
-        curtain.STATE_FILE = self.directory / "curtain_state.json"
-        tv.DATA_FILE = self.directory / "tv_state.json"
-        curtain.schedules.clear()
-        curtain.move_to(50.0, duration=0.0)
-        tv.update_tv(power=True, volume=50, muted=False, input_source="HDMI1", playback="stopped")
 
-        # Seed fresh virtual telemetry for bulb-1, ac-1, washer-1
+        # Seed fresh virtual telemetry for all 5 devices
         clock = self.repo.clock()
         self.bulb = VirtualBulb(Repository(self.directory / "bulb.db"), self.real)
         self.repo.save_device(self.bulb.state)
@@ -52,12 +52,42 @@ class MultiDeviceCollaborationTests(unittest.TestCase):
         self.repo.save_device(self.ac.state)
         self.washer = Washer(Repository(self.directory / "washer.db"), clock, self.real)
         self.repo.save_device(self.washer.state)
+        self.curtain = VirtualCurtain(Repository(self.directory / "curtain.db"), self.real)
+        self.curtain.state = replace(self.curtain.state, position=50.0, target=50.0)
+        self.repo.save_device(self.curtain.state)
+        self.tv = VirtualTV(Repository(self.directory / "tv.db"), self.real)
+        self.tv.state = replace(self.tv.state, power=True, volume=50, muted=False, input="HDMI1", playback="stopped")
+        self.repo.save_device(self.tv.state)
+
+        self.curtain_transport = FakeTransport()
+        self.tv_transport = FakeTransport()
+        self.curtain_ctrl = CurtainController(self.repo, self.curtain_transport)
+        self.tv_ctrl = TVController(self.repo, self.tv_transport)
 
     def tearDown(self):
-        curtain.DATA_FILE = self._orig_curtain_data
-        curtain.STATE_FILE = self._orig_curtain_state
-        tv.DATA_FILE = self._orig_tv_data
         self.temp.cleanup()
+
+    def _deliver_curtain(self, at=None):
+        at = at or self.real
+        self.curtain_ctrl.tick(at)
+        while self.curtain_transport.sent:
+            _, cmd = self.curtain_transport.sent.pop(0)
+            self.curtain_transport.inbox.extend([
+                ("result", self.curtain.handle(cmd, at)),
+                ("state", self.curtain.tick(at)),
+            ])
+        self.curtain_ctrl.tick(at)
+
+    def _deliver_tv(self, at=None):
+        at = at or self.real
+        self.tv_ctrl.tick(at)
+        while self.tv_transport.sent:
+            _, cmd = self.tv_transport.sent.pop(0)
+            self.tv_transport.inbox.extend([
+                ("result", self.tv.handle(cmd, at)),
+                ("state", self.tv.tick(at)),
+            ])
+        self.tv_ctrl.tick(at)
 
     def test_shortcut_routers_never_hijack_mixed_device_requests(self):
         mixed_prompts = [
@@ -79,7 +109,6 @@ class MultiDeviceCollaborationTests(unittest.TestCase):
                 self.assertFalse(is_explicit_curtain_only_request(text))
 
     def test_cross_clause_opposite_verbs_turn_off_tv_and_curtain_but_turn_on_light(self):
-        """Ensure '把電視關掉，把窗簾全關，再把客廳燈打開調到 80%' does not misread '關掉...燈'."""
         prompt = "把電視關掉、把窗簾全關，再把客廳燈打開調到 80% 4500K"
         self.repo.event("household:opposite-verbs", None, {"root_id": "opposite-verbs", "text": prompt})
         replies = [
@@ -98,10 +127,11 @@ class MultiDeviceCollaborationTests(unittest.TestCase):
         ]
         run = asyncio.run(run_household(self.repo, self.repo.claim_event(), self.hems, [FakeModel(replies)]))
         self.assertEqual(run.status, "completed")
-        self.assertFalse(tv.get_status()["power"])
-        self.assertEqual(curtain.get_status(repo=self.repo)["position"], 0.0)
+        self._deliver_tv()
+        self._deliver_curtain()
+        self.assertFalse(self.repo.device("tv-1")["power"])
+        self.assertEqual(self.repo.device("curtain-1")["position"], 0.0)
 
-        # Confirm bulb controller dispatches and confirms 80% 4500K
         transport = FakeTransport()
         ctrl = BulbController(self.repo, transport)
         ctrl.tick(self.real)
@@ -112,7 +142,6 @@ class MultiDeviceCollaborationTests(unittest.TestCase):
         self.assertTrue(self.repo.device("bulb-1")["power"])
 
     def test_multi_percentage_numbers_stay_isolated_across_curtain_bulb_and_tv(self):
-        """Three different numbers in one sentence: curtain 35%, bulb 75%, TV volume 45."""
         prompt = "窗簾開到 35%，客廳燈亮度調到 75%，電視音量調到 45"
         self.repo.event("household:multi-pct", None, {"root_id": "multi-pct", "text": prompt})
         replies = [
@@ -131,19 +160,19 @@ class MultiDeviceCollaborationTests(unittest.TestCase):
         ]
         run = asyncio.run(run_household(self.repo, self.repo.claim_event(), self.hems, [FakeModel(replies)]))
         self.assertEqual(run.status, "completed")
-        self.assertEqual(curtain.get_status(repo=self.repo)["position"], 35.0)
-        self.assertEqual(tv.get_status()["volume"], 45)
+        self._deliver_curtain()
+        self._deliver_tv()
+        self.assertEqual(self.repo.device("curtain-1")["position"], 35.0)
+        self.assertEqual(self.repo.device("tv-1")["volume"], 45)
         self.assertIn("bulb-1", run.message)
 
     def test_all_five_devices_simultaneous_horror_movie_night_orchestration(self):
-        """Ultimate 5-device orchestration: curtain + tv + bulb + ac + washer in one Main Agent delegation."""
         prompt = (
             "晚上要看恐怖片，拉上窗簾全關、打開電視切到 HDMI3 音量 35 開始播放、"
             "客廳燈調暗到 15% 暖光 2700K、冷氣開 24 度吹兩小時、洗衣機順便用便宜時段洗衣服"
         )
         self.repo.event("household:five-way", None, {"root_id": "five-way", "text": prompt})
 
-        # Compute valid AC and washer plans dynamically through a stateful FakeModel
         class FiveDeviceModel:
             name = "fake-five"
 
@@ -212,9 +241,10 @@ class MultiDeviceCollaborationTests(unittest.TestCase):
         run = asyncio.run(run_household(self.repo, self.repo.claim_event(), self.hems, [FiveDeviceModel()]))
         self.assertEqual(run.status, "completed", run.message)
 
-        # Verify all 5 devices took effect
-        self.assertEqual(curtain.get_status(repo=self.repo)["position"], 0.0)
-        tv_st = tv.get_status()
+        self._deliver_curtain()
+        self._deliver_tv()
+        self.assertEqual(self.repo.device("curtain-1")["position"], 0.0)
+        tv_st = self.repo.device("tv-1")
         self.assertTrue(tv_st["power"])
         self.assertEqual(tv_st["input"], "HDMI3")
         self.assertEqual(tv_st["volume"], 35)
@@ -224,7 +254,6 @@ class MultiDeviceCollaborationTests(unittest.TestCase):
         self.assertIsNotNone(self.repo.active_task("washer-1"))
         self.assertEqual(self.repo.active_task("washer-1").status, "pending")
 
-        # Verify 1 Main Agent parent -> 5 distinct child device agents in agent_runs
         runs = [json.loads(r["data"]) for r in self.repo.records("agent_runs", 20)]
         children = [r for r in runs if r.get("parent_id") == run.run_id]
         self.assertEqual(
@@ -237,7 +266,6 @@ class MultiDeviceCollaborationTests(unittest.TestCase):
         )
 
     def test_partial_success_when_bulb_is_stale_while_curtain_and_tv_succeed(self):
-        """If bulb-1 telemetry is stale, curtain-1 and tv-1 must still succeed and log durable audit entries."""
         stale_bulb = replace(self.bulb.state, observed_at=self.real - timedelta(minutes=5))
         self.repo.save_device(stale_bulb)
         curtain.create_schedule_entry("07:00", 100.0, enabled=True, repo=self.repo, source="test")
@@ -260,7 +288,8 @@ class MultiDeviceCollaborationTests(unittest.TestCase):
         run = asyncio.run(run_household(self.repo, self.repo.claim_event(), self.hems, [FakeModel(replies)]))
         self.assertEqual(run.status, "partial_success")
         self.assertFalse(curtain.list_schedules_data(self.repo)[0]["enabled"])
-        self.assertTrue(tv.get_status()["muted"])
+        self._deliver_tv()
+        self.assertTrue(self.repo.device("tv-1")["muted"])
         audits = [row["kind"] for row in self.repo.records("audit", 30)]
         self.assertIn("curtain_schedule_toggled", audits)
 

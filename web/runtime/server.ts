@@ -35,6 +35,7 @@ class PythonBackedRunner extends InMemoryAgentRunner {
             const reader = replay.body.getReader();
             const decoder = new TextDecoder();
             let buffer = "";
+            let seenSequence = Number.isSafeInteger(lastEventId) ? Math.max(0, lastEventId) : 0;
             while (true) {
               const { done, value } = await reader.read();
               if (done) break;
@@ -42,8 +43,15 @@ class PythonBackedRunner extends InMemoryAgentRunner {
               const frames = buffer.split("\n\n");
               buffer = frames.pop() ?? "";
               for (const frame of frames) {
-                const data = frame.split("\n").find(line => line.startsWith("data: "))?.slice(6);
-                if (data) subscriber.next(JSON.parse(data));
+                const lines = frame.split("\n");
+                const idLine = lines.find(line => line.startsWith("id: "));
+                const seq = idLine ? Number(idLine.slice(4).trim()) : NaN;
+                if (Number.isSafeInteger(seq) && seq <= seenSequence) continue;
+                const data = lines.find(line => line.startsWith("data: "))?.slice(6);
+                if (data) {
+                  if (Number.isSafeInteger(seq)) seenSequence = seq;
+                  subscriber.next(JSON.parse(data));
+                }
               }
             }
           } else if (state.messages.length) {

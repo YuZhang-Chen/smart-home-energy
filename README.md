@@ -14,32 +14,33 @@ pinned: false
 
 產品展示名稱：**日常之間：家庭能源助理與 3D 智慧客廳**
 
-這個專案以虛擬客廳示範自然語言家庭能源管理：使用者可以安排冷氣、洗衣與照明，查看設備回報、排程預估與家庭增量用電費用。研究題目聚焦在多 Agent 委派、情境感知、數位孿生、設備安全核准與背景控制，將設備操作及狀態回饋整合成可理解、可恢復的操作流程。
+本專案建置一套結合 **階層式多代理（Multi-Agent）**、**標準 MCP 協定**、**狀態同步型 3D 數位孿生** 與 **地端 AI（vLLM LLM + ASR）** 的智慧家庭能源管理原型。使用者可在 3D 智慧客廳與室外庭園場景中，以自然語言文字、瀏覽器語音輸入或左側設備抽屜操作 **5 台虛擬設備**——冷氣（`ac-1`）、洗衣機（`washer-1`）、智慧燈泡（`bulb-1`）、智慧電視（`tv-1`，支援 3D 即時 YouTube 頻道播放）與智慧窗簾（`curtain-1`，支援邏輯時鐘每日排程），並檢視台電三方案增量用電估算、日夜自動照明規則與完整系統診斷紀錄。
 
-系統以**狀態同步型數位孿生（Digital Twin）**連結後端設備資料與 3D 客廳：設備回報經控制服務保存後，前端定期讀取同一份家庭狀態，同步更新場景、設備面板與任務資訊。例如燈泡開關、亮度與色溫會反映在場景燈光；操作須收到設備回報才顯示確認完成。目前同步對象為專案內的虛擬設備端點。
+系統核心聚焦於 **設備控制的安全邊界與可恢復性**：
+- **狀態同步型數位孿生（Digital Twin）**：後端 5 台設備（冷氣、洗衣機、智慧燈泡、智慧窗簾、智慧電視）皆以獨立虛擬設備程序與各自 SQLite 運行，透過 **MQTT／Matter（Endpoint 2–6）** 雙軌傳輸回報狀態，由常駐 Controller 寫入 `hems.sqlite3` 並統一計算 10 秒新鮮度；前端定期輪詢 `/api/home` 統一驅動 3D 客廳（燈光色溫亮度、冷氣／洗衣狀態、動態開合窗簾、3D 電視畫面與 OSD、日夜光影與庭園柱燈）與操作面板，所有設備動作均須收到設備確認回報才標示完成。
+- **地端 LLM 與語音串接**：支援以 **vLLM**（OpenAI 相容 API）串接地端或區網大型語言模型，並保留 **Azure OpenAI** 自動備援；同時串接Whisper ASR，讓瀏覽器錄音自動轉為 16 kHz 單聲道 WAV 上傳辨識。無模型設定時仍保留確定性快速指令與完整 UI 表單操作。
+- **標準 MCP 與 AG-UI 整合**：後端導入官方 Python `mcp` SDK（`SmartHomeMCPServer`），依 `device_capabilities.json` 強制實施角色權限邊界；前端採用 React 19／React Three Fiber 與 CopilotKit v2 75%／25% 並排側邊欄，Copilot Runtime 僅負責 AG-UI 事件與語音轉寫轉接，對話、任務、核准與設備執行均由 Python／SQLite 作為唯一權威來源。
 
-LLM 可串接**地端大型語言模型**：以 vLLM 在本機或區域網路伺服器提供 OpenAI 相容 API，Python Agents 透過可設定的端點與模型名稱使用該服務；同時保留 Azure OpenAI 備援。
-
-前端保留 Vite／React Three Fiber 3D 場景，家庭助理改用 CopilotKit v2 Sidebar；Python Main／Washer／AC／Light Agents、背景控制服務、SQLite、MQTT 與 Matter 保持為設備業務的唯一執行路徑。Copilot Runtime 只轉接 AG-UI 事件，家庭訊息、任務與重播事件仍由 Python／SQLite 管理。
-
-研究問題、系統架構與技術選型整理於[專題總覽](docs/PROJECT_OVERVIEW.md)。
-
-目前實作進度、已知缺口與下一階段順序見[進度盤點與後續規劃](docs/PROGRESS_AND_NEXT_STEPS.md)（2026-11-02）。
-
-P1 日夜自動照明規則（不含人體感應）已接入 Controller 背景迴圈、REST API（`GET /api/lighting`）與「偏好設定 › 自動照明」介面；離線量測可執行 `python -m smart_home_energy.core.research --repeats 10 --output artifacts/research`，產生獨立 JSON／CSV／Markdown 報告；使用方式及驗收見[離線照明規則](docs/OFFLINE_LIGHTING.md)。
+延伸閱讀與進度文件：
+- 研究目標與系統背景見[專題總覽](docs/PROJECT_OVERVIEW.md)（歷史基線），待處理項目見[待處理工作](docs/PENDING_WORK.md)。
+- P1 日夜自動照明規則（不含人體感應）已接入 Controller 背景迴圈、REST API（`GET /api/lighting`）與「偏好設定 › 自動照明」介面；離線量測可執行 `python -m smart_home_energy.core.research --repeats 10 --output artifacts/research`，使用方式見[離線照明規則](docs/OFFLINE_LIGHTING.md)。
 
 ## 主要設計
 
 | 元件 | 責任 |
 |---|---|
-| React SPA | 3D 客廳、設備抽屜、CopilotKit 對話、用電、偏好、費率與診斷介面 |
-| FastAPI（`127.0.0.1:8502`） | 同源 REST／AG-UI API、標準 MCP JSON-RPC 2.0 端點（`/api/mcp`）、對話歷史、SQLite 讀取、Runtime SSE 反向代理 |
-| Copilot Runtime（`127.0.0.1:8503`） | `home` Agent discovery、CopilotKit 連線管理與 Python AG-UI Agent 轉接 |
-| SmartHomeMCPServer（`agents/mcp/server.py`） | 官方 `mcp` SDK 協定層，依據 `device_capabilities.json` 強制執行 Role-Scoped Tools 與 Resources 權限邊界 |
-| Python 常駐服務 | Main 與 5 個設備 Agent（Washer／AC／Light／TV／Curtain）、需求佇列、核准驗證、MQTT／Matter 命令及設備回報 |
-| SQLite | 任務與版本、請求、訊息、對話工作、可重播 Agent 事件、設備、能耗及稽核紀錄 |
+| React SPA（`web/src/`） | React 19 + R3F 3D 智慧客廳與室外庭園、嵌入式 3D YouTube 電視、動態落地窗簾、晝夜時間控制、75%／25% 抗擠壓佈局、CopilotKit v2 對話與 16 kHz WAV 語音輸入、設備抽屜，以及用電、偏好／自動照明、費率與系統診斷分頁 |
+| FastAPI（`127.0.0.1:8502`，`http_api/`） | 同源 REST／AG-UI SSE API、標準 MCP JSON-RPC 2.0 端點（`POST /api/mcp`、`GET /api/mcp/manifest`）、語音轉寫（`POST /api/asr/transcribe`）、電視／窗簾相容路由、SQLite 狀態讀取與 Copilot Runtime 反向代理 |
+| Copilot Runtime（`127.0.0.1:8503`，`web/runtime/`） | `home` Agent discovery、CopilotKit 連線與事件串流轉接（`PythonBackedRunner`），以及語音轉寫轉接（`PythonBackedTranscriptionService`）；不保存家庭業務狀態 |
+| SmartHomeMCPServer（`agents/mcp/server.py`） | 官方 `mcp` SDK 協定層（支援 HTTP JSON-RPC 2.0 與 stdio），依據 `device_capabilities.json` 強制控管 6 種角色的 Role-Scoped Tools 與 `home://`／`device://` Resources 權限邊界 |
+| Python 多代理與常駐控制（`agents/`、`control/`、`devices/`） | Main Agent 與 5 個設備子代理（Washer／AC／Light／TV／Curtain）階層委派與共用預算（15 次／120 秒）；常駐控制器群（Washer／AC／Bulb／TV／Curtain Controller + `LightingRuleRunner`）處理請求佇列、版本化核准、邏輯時鐘排程、燈泡指令取代仲裁與對帳恢復 |
+| 通訊傳輸與虛擬設備（`transport/`、`matter/`） | 全屋 5 台設備（冷氣、洗衣、燈泡、窗簾、電視）共用 MQTT（Mosquitto）與 Matter（`@matter/main` Controller／Bridge Endpoint 2–6）雙傳輸抽象；各自獨立虛擬設備程序維護專屬 SQLite 並回報遙測與命令結果 |
+| SQLite 持久化（`storage/repository.py`，schema v5） | 保存版本化任務與核准、持久化請求佇列、對話訊息與逐訊框可重播 AG-UI 事件、設備快照、燈泡與設備動作生命週期、能耗區段、工具呼叫紀錄與完整稽核日誌 |
 
-冷氣和洗衣計畫需各自核准；明確燈泡指令經 Light Agent 入列，收到設備回報後才顯示完成；電視與窗簾可透過階層式子代理或左側控制抽屜即時操作。重新整理或串流重連會從 SQLite 恢復對話與計畫卡，重送相同識別碼不會建立第二筆需求。關閉瀏覽器不會中止 Python 背景工作。
+**控制邊界與恢復機制：**
+- **高影響排程（冷氣／洗衣機）**：子代理僅能提出計畫，須由使用者於計畫卡或設備抽屜各自核准（含版本樂觀鎖與費用上限驗證），Controller 才會依時程派發 MQTT／Matter 命令。
+- **即時與自動化設備（燈泡／電視／窗簾）**：明確燈泡指令經 Light Agent 入列並依新舊順序仲裁，收到設備回報才確認完成，並與日夜自動照明協作（手動操作自動覆寫至下一時段邊界）；電視與窗簾透過階層式子代理（MCP）或控制抽屜進入 `/api/requests` 持久化佇列執行，並於聊天室呈現回執卡。
+- **斷線與重整韌性**：所有操作具冪等識別碼（重送不建立重複需求），重新整理頁面會從 SQLite 還原對話與設備狀態，關閉瀏覽器不會中止 Python 背景控制與排程工作。
 
 ## 快速啟動（安裝與啟動）
 

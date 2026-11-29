@@ -5,6 +5,9 @@ import { OnOff } from '@matter/types/clusters/on-off';
 import { Thermostat } from '@matter/types/clusters/thermostat';
 import { LevelControl } from '@matter/types/clusters/level-control';
 import { ColorControl } from '@matter/types/clusters/color-control';
+import { WindowCovering } from '@matter/types/clusters/window-covering';
+import { MediaPlayback } from '@matter/types/clusters/media-playback';
+import { MediaInput } from '@matter/types/clusters/media-input';
 import { deflateRawSync } from 'node:zlib';
 import { createInterface } from 'node:readline';
 import { Hems, root, emit, port, passcode, discriminator, basicInformation } from './common.mjs';
@@ -18,7 +21,13 @@ let peer = [...node.peers].find(item => item.lifecycle.isCommissioned);
 if (!peer) peer = await node.peers.commission({ discriminator, passcode, timeout: Seconds(40),
   onAttestationFailure: () => true, discoveryCapabilities: { onIpNetwork: true, ble: false } });
 await peer.start();
-const numbers = { 'washer-1': 2, 'ac-1': 3, 'bulb-1': 4 };
+
+const numbers = { 'washer-1': 2, 'ac-1': 3, 'bulb-1': 4, 'curtain-1': 5, 'tv-1': 6 };
+const STATE_VERSIONED = new Set(['bulb-1', 'curtain-1', 'tv-1']);
+const TV_INPUTS = ['HDMI1', 'HDMI2', 'HDMI3', 'HDMI4'];
+const TV_PLAYBACK_TO_STATE = { playing: 0, paused: 1, stopped: 2 };
+const percentToLift100ths = percent => Math.max(0, Math.min(10000, Math.round((100 - Number(percent)) * 100)));
+const volumeToLevel = volume => Math.max(0, Math.min(254, Math.round(Number(volume) * 254 / 100)));
 
 async function phase(name, work) {
   try { return await work(); }
@@ -29,7 +38,7 @@ async function read(device) {
   const number = numbers[device];
   if (!number) throw new Error('Unknown device');
   // Force an actual Matter read. Cached attributes cannot prove connectivity.
-  for (const attribute of device === 'bulb-1' ? ['snapshot'] : ['snapshot', 'result'])
+  for (const attribute of STATE_VERSIONED.has(device) ? ['snapshot'] : ['snapshot', 'result'])
     await phase(`${device} Hems.${attribute} read`, async () => {
       for await (const _ of peer.interaction.read({ ...Read(Read.Attribute({ endpoint: number, cluster: Hems,
         attributes: attribute })), includeKnownVersions: true }));
@@ -51,9 +60,41 @@ async function read(device) {
         return;
       }
     }
+  } else if (device === 'curtain-1') {
+    await phase(`${device} WindowCovering read`, async () => {
+      for await (const _ of peer.interaction.read({ ...Read(Read.Attribute({ endpoint: number, cluster: WindowCovering,
+        attributes: ['currentPositionLiftPercent100ths', 'targetPositionLiftPercent100ths'] })), includeKnownVersions: true }));
+    });
+    const lift = peer.endpoints.for(number).stateOf(ClientBehavior(WindowCovering)).currentPositionLiftPercent100ths;
+    if (values.snapshot) {
+      const item = JSON.parse(values.snapshot);
+      if (percentToLift100ths(item.position) !== lift) {
+        emit({ kind: 'health', device_id: device, connected: false, error: 'Curtain cluster state differs from device' });
+        return;
+      }
+    }
+  } else if (device === 'tv-1') {
+    for (const [cluster, attributes] of [[OnOff, ['onOff']], [LevelControl, ['currentLevel']],
+                                         [MediaPlayback, ['currentState']], [MediaInput, ['currentInput']]])
+      await phase(`${device} ${cluster.name} read`, async () => {
+        for await (const _ of peer.interaction.read({ ...Read(Read.Attribute({ endpoint: number, cluster, attributes })), includeKnownVersions: true }));
+      });
+    const on = peer.endpoints.for(number).stateOf(ClientBehavior(OnOff)).onOff;
+    const level = peer.endpoints.for(number).stateOf(ClientBehavior(LevelControl)).currentLevel;
+    const playback = peer.endpoints.for(number).stateOf(ClientBehavior(MediaPlayback)).currentState;
+    const currentInput = peer.endpoints.for(number).stateOf(ClientBehavior(MediaInput)).currentInput;
+    if (values.snapshot) {
+      const item = JSON.parse(values.snapshot);
+      if (item.power !== on || volumeToLevel(item.volume) !== level ||
+          (TV_PLAYBACK_TO_STATE[item.playback] ?? 2) !== playback ||
+          Math.max(0, TV_INPUTS.indexOf(item.input)) !== currentInput) {
+        emit({ kind: 'health', device_id: device, connected: false, error: 'TV cluster state differs from device' });
+        return;
+      }
+    }
   }
   if (values.snapshot) emit({ kind: 'state', device_id: device, item: JSON.parse(values.snapshot) });
-  if (device !== 'bulb-1' && values.result) emit({ kind: 'result', device_id: device, item: JSON.parse(values.result) });
+  if (!STATE_VERSIONED.has(device) && values.result) emit({ kind: 'result', device_id: device, item: JSON.parse(values.result) });
   emit({ kind: 'health', device_id: device, connected: true });
 }
 
@@ -80,6 +121,28 @@ async function send(command) {
       level: command.level, transitionTime,
       optionsMask: { executeIfOff: false }, optionsOverride: { executeIfOff: false } }));
     else if (command.power === true) await phase('OnOff on', () => invoke(endpoint, OnOff, 'on'));
+  } else if (command.device_id === 'curtain-1' && command.action === 'set') {
+    await phase('WindowCovering goToLiftPercentage', () => invoke(endpoint, WindowCovering, 'goToLiftPercentage', {
+      liftPercent100thsValue: percentToLift100ths(command.target_position) }));
+  } else if (command.device_id === 'curtain-1' && command.action === 'stop') {
+    await phase('WindowCovering stopMotion', () => invoke(endpoint, WindowCovering, 'stopMotion'));
+  } else if (command.device_id === 'tv-1' && command.action === 'set') {
+    if (command.input !== null) await phase('MediaInput selectInput', () => invoke(endpoint, MediaInput, 'selectInput', {
+      index: Math.max(0, TV_INPUTS.indexOf(command.input)) }));
+    if (command.volume !== null) await phase('LevelControl moveToLevel', () => invoke(endpoint, LevelControl, 'moveToLevel', {
+      level: volumeToLevel(command.volume), transitionTime: 0, optionsMask: {}, optionsOverride: {} }));
+    if (command.playback !== null) {
+      const cmd = command.playback === 'playing' ? 'play' : command.playback === 'paused' ? 'pause' : 'stop';
+      await phase(`MediaPlayback ${cmd}`, () => invoke(endpoint, MediaPlayback, cmd));
+    }
+    if (command.power !== null) {
+      await phase(`OnOff ${command.power ? 'on' : 'off'}`, () => invoke(endpoint, OnOff, command.power ? 'on' : 'off'));
+    } else if (command.input === null && command.volume === null && command.playback === null && command.muted !== null) {
+      // Mute-only updates still invoke LevelControl with current level to trigger the prepared Hems context.
+      const curLevel = peer.endpoints.for(endpoint).stateOf(ClientBehavior(LevelControl)).currentLevel ?? volumeToLevel(25);
+      await phase('LevelControl moveToLevel (mute)', () => invoke(endpoint, LevelControl, 'moveToLevel', {
+        level: curLevel, transitionTime: 0, optionsMask: {}, optionsOverride: {} }));
+    }
   } else if (command.action === 'start' || command.action === 'stop') {
     if (command.device_id === 'washer-1') await invoke(endpoint, OperationalState, command.action);
     else {
@@ -91,8 +154,6 @@ async function send(command) {
       await invoke(endpoint, OnOff, command.action === 'start' ? 'on' : 'off');
     }
   } else await invoke(endpoint, Hems, 'auxiliary');
-  // The bridge projects MQTT feedback into Matter attributes asynchronously.
-  // Let that endpoint transaction finish before reading the cluster snapshot.
   await new Promise(resolve => setTimeout(resolve, 250));
   await read(command.device_id);
 }
@@ -113,10 +174,10 @@ lines.on('line', line => enqueue(async () => {
   } catch (error) {
     console.error('Matter request failed:', error.stack || error.message);
     const command = request?.command;
-    if (command?.device_id === 'bulb-1') emit({ kind: 'result', device_id: 'bulb-1', item: {
+    if (command && STATE_VERSIONED.has(command.device_id)) emit({ kind: 'result', device_id: command.device_id, item: {
       command_id: command.command_id, action_id: command.action_id, accepted: false,
       message: error.message, boot_id: command.expected_boot,
-      state_version: command.expected_state_version, device_id: 'bulb-1', protocol_version: 2,
+      state_version: command.expected_state_version, device_id: command.device_id, protocol_version: 2,
     } });
     emit({ id: request?.id, ok: false, device_id: request?.command?.device_id || request?.device_id, error: error.message });
   }

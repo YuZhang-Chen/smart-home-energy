@@ -409,7 +409,7 @@ def is_explicit_curtain_only_request(text: str) -> bool:
     return True
 
 
-async def run_household(repo, event, hems, providers=None, monotonic=time.monotonic, progress=None):
+async def run_household(repo, event, hems, providers=None, monotonic=time.monotonic, progress=None, finish_event: bool = True):
     run_id, started = uuid4().hex, monotonic()
     results, status, message = [], "failed", "家庭工作未完成，請使用各設備表單"
     budget = SharedBudget(hems, [], monotonic)
@@ -625,5 +625,6 @@ task_id 只能取自 get_home_state.tasks 的未完成任務；設備回報可�
         provider = budget.providers[budget.index].name if budget.providers else "none"
         run = AgentRun(run_id, event.event_id, status, provider, budget.count, monotonic() - started, message)
         repo.record_run(run)
-        repo.finish_event(event.event_id)
+        if finish_event:
+            repo.finish_event(event.event_id)
     return run

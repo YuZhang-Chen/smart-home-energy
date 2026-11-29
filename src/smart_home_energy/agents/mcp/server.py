@@ -382,16 +382,12 @@ class SmartHomeMCPServer:
         return resources
 
     def build_home_state(self) -> dict[str, Any]:
-        from smart_home_energy.devices.curtain.service import get_status as get_curtain_status
-        from smart_home_energy.devices.tv.service import get_status as get_tv_status
-
         active = self.repo.active_tasks()
-        devices = {device: self.repo.device(device) for device in ("washer-1", "ac-1", "bulb-1")}
-        for device, state in devices.items():
+        devices = {device: self.repo.device(device) for device in ("washer-1", "ac-1", "bulb-1", "tv-1", "curtain-1")}
+        for device in ("washer-1", "ac-1"):
+            state = devices.get(device)
             if state and not any(task.device_id == device for task in active):
                 devices[device] = {**state, "task_id": None, "run_id": None, "plan_version": 0}
-        devices["tv-1"] = get_tv_status()
-        devices["curtain-1"] = get_curtain_status(repo=self.repo)
         return {
             "tasks": encode(active),
             "clock": encode(self.repo.clock()),

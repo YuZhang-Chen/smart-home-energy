@@ -38,7 +38,7 @@ export const devices: SceneDevice[] = [
     name: "電視",
     english: "TELEVISION",
     location: "客廳 · 電視櫃",
-    source: "display",
+    source: "service",
     capability: "info",
   },
   {
@@ -46,7 +46,7 @@ export const devices: SceneDevice[] = [
     name: "窗簾",
     english: "CURTAINS",
     location: "客廳 · 左側落地窗",
-    source: "display",
+    source: "service",
     capability: "info",
   },
   {
@@ -204,7 +204,12 @@ export interface CurtainState {
   position: number;
   target: number;
   status: "moving" | "stopped";
-  updated_at: string;
+  updated_at?: string;
+  observed_at?: string;
+  boot_id?: string;
+  state_version?: number;
+  transitioning?: boolean;
+  fault?: string | null;
   duration_seconds?: number;
 }
 export interface CurtainSchedule {
@@ -228,7 +233,11 @@ export interface TVState {
   muted: boolean;
   input: "HDMI1" | "HDMI2" | "HDMI3" | "HDMI4";
   playback: "playing" | "paused" | "stopped";
-  updated_at: string;
+  updated_at?: string;
+  observed_at?: string;
+  boot_id?: string;
+  state_version?: number;
+  fault?: string | null;
 }
 export interface TVSnapshot {
   state: TVState | null;

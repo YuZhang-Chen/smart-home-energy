@@ -96,6 +96,9 @@ async def run_agent(repo: Repository, event, hems: HemsSettings, providers=None,
 
 
 def agent_worker(repo: Repository, hems: HemsSettings, stopped):
+    from hashlib import sha256
+    from smart_home_energy.http_api.agui import expand_for_storage
+
     while not stopped.is_set():
         event = repo.claim_event()
         if event:
@@ -106,49 +109,84 @@ def agent_worker(repo: Repository, hems: HemsSettings, stopped):
                 repo.update_assistant_run(assistant_run["id"], "running")
                 repo.append_assistant_event(assistant_run["id"], {"kind": "progress", "text": "Agent 已開始分析需求"})
             try:
-                run = asyncio.run(run_household(repo, event, hems, progress=(
-                    (lambda text: repo.append_assistant_event(assistant_run["id"], {"kind": "progress", "text": text}))
-                    if assistant_run else None)))
-            except Exception as error:
-                # A worker failure is durable and visible; it must not strand a run forever.
-                repo.finish_event(event.event_id)
+                run = asyncio.run(
+                    run_household(
+                        repo,
+                        event,
+                        hems,
+                        progress=(
+                            (lambda text: repo.append_assistant_event(assistant_run["id"], {"kind": "progress", "text": text}))
+                            if assistant_run
+                            else None
+                        ),
+                        finish_event=(assistant_run is None),
+                    )
+                )
+            except Exception:
+                # A worker failure is durable and visible; commit atomically so it never strands a run.
                 if assistant_run:
                     safe_message = "家庭助理執行時發生錯誤，請查看診斷紀錄或改用設備表單。"
-                    repo.add_assistant_reply(assistant_run["id"], safe_message)
-                    repo.append_assistant_event(assistant_run["id"], {"kind": "finished"})
-                    repo.append_assistant_event(assistant_run["id"], {"kind": "content", "text": safe_message})
-                    repo.append_assistant_event(assistant_run["id"], {"kind": "message_end"})
-                    repo.append_assistant_event(assistant_run["id"], {"kind": "error", "text": safe_message})
-                    repo.update_assistant_run(assistant_run["id"], "failed", safe_message)
+                    tail = [
+                        {"kind": "finished"},
+                        {"kind": "content", "text": safe_message},
+                        {"kind": "message_end"},
+                        {"kind": "error", "text": safe_message},
+                    ]
+                    repo.complete_assistant_run(assistant_run["id"], event.event_id, "failed", safe_message, tail)
+                else:
+                    repo.finish_event(event.event_id)
                 continue
+
             if assistant_run:
                 status = run.status if run.status in {"completed", "needs_details", "partial_success"} else "failed"
-                repo.add_assistant_reply(assistant_run["id"], run.message)
-                repo.append_assistant_event(assistant_run["id"], {"kind": "finished"})
+                tail_events: list[dict] = [{"kind": "finished"}]
                 if status != "failed":
-                    from hashlib import sha256
-                    light_request = sha256(f"{root_id}:bulb-1".encode()).hexdigest()
-                    if repo.request(light_request):
-                        repo.append_assistant_event(assistant_run["id"], {
-                            "kind": "light_card", "tool_call_id": f"light:{light_request}",
-                            "request_id": light_request,
-                        })
-                    with repo.transaction() as db:
-                        delegated = db.execute("SELECT device_id,task_id FROM delegations WHERE root_id=? AND task_id IS NOT NULL ORDER BY rowid", (root_id,)).fetchall()
                     existing = repo.assistant_events(assistant_run["id"], 0)
-                    sent = {row["payload"].get("task_id") for row in existing if row["payload"].get("kind") == "task_card"}
+                    sent_tool_ids = {
+                        row["payload"].get("tool_call_id")
+                        for row in existing
+                        if isinstance(row.get("payload"), dict) and row["payload"].get("tool_call_id")
+                    }
+                    light_request = sha256(f"{root_id}:bulb-1".encode()).hexdigest()
+                    if repo.request(light_request) and f"light:{light_request}" not in sent_tool_ids:
+                        tail_events.extend(
+                            expand_for_storage(
+                                {
+                                    "kind": "light_card",
+                                    "tool_call_id": f"light:{light_request}",
+                                    "request_id": light_request,
+                                }
+                            )
+                        )
+                    with repo.transaction() as db:
+                        delegated = db.execute(
+                            "SELECT device_id,task_id FROM delegations WHERE root_id=? AND task_id IS NOT NULL ORDER BY rowid",
+                            (root_id,),
+                        ).fetchall()
                     for item in delegated:
                         try:
                             task = repo.task(item["task_id"])
                         except ValueError:
                             continue
-                        if task.task_id in sent or not (task.plan or task.ac_plan):
+                        tool_id = f"plan:{task.task_id}:{task.version}"
+                        if tool_id in sent_tool_ids or not (task.plan or task.ac_plan):
                             continue
-                        repo.append_assistant_event(assistant_run["id"], {
-                            "kind": "task_card", "tool_call_id": f"plan:{task.task_id}:{task.version}",
-                            "task_id": task.task_id, "version": task.version, "device_id": task.device_id,
-                        })
-                    sent_cards = {row["payload"].get("kind") for row in existing}
+                        sent_tool_ids.add(tool_id)
+                        tail_events.extend(
+                            expand_for_storage(
+                                {
+                                    "kind": "task_card",
+                                    "tool_call_id": tool_id,
+                                    "task_id": task.task_id,
+                                    "version": task.version,
+                                    "device_id": task.device_id,
+                                }
+                            )
+                        )
+                    tv_request = sha256(f"{root_id}:tv-1".encode()).hexdigest()
+                    curtain_request = sha256(f"{root_id}:curtain-1".encode()).hexdigest()
+                    has_tv_req = repo.request(tv_request) is not None
+                    has_curtain_req = repo.request(curtain_request) is not None
                     with repo.transaction() as db:
                         run_rows = db.execute("SELECT data FROM agent_runs ORDER BY rowid DESC LIMIT 20").fetchall()
                     for row in run_rows:
@@ -156,21 +194,31 @@ def agent_worker(repo: Repository, hems: HemsSettings, stopped):
                         if info.get("event_id") != event.event_id or info.get("status") != "completed":
                             continue
                         dev = info.get("device_id")
-                        if dev == "tv-1" and "tv_card" not in sent_cards:
-                            sent_cards.add("tv_card")
-                            repo.append_assistant_event(assistant_run["id"], {
-                                "kind": "tv_card", "tool_call_id": f"tv:{root_id}",
-                                "device_id": "tv-1", "summary": str(info.get("message") or "客廳電視已更新"),
-                            })
-                        elif dev == "curtain-1" and "curtain_card" not in sent_cards:
-                            sent_cards.add("curtain_card")
-                            repo.append_assistant_event(assistant_run["id"], {
-                                "kind": "curtain_card", "tool_call_id": f"curtain:{root_id}",
-                                "device_id": "curtain-1", "summary": str(info.get("message") or "客廳窗簾已更新"),
-                            })
-                repo.append_assistant_event(assistant_run["id"], {"kind": "content", "text": run.message})
-                repo.append_assistant_event(assistant_run["id"], {"kind": "message_end"})
-                repo.append_assistant_event(assistant_run["id"], {"kind": "error" if status == "failed" else "done", "text": run.message})
-                repo.update_assistant_run(assistant_run["id"], status, run.message)
+                        if dev == "tv-1" and f"tv:{root_id}" not in sent_tool_ids:
+                            sent_tool_ids.add(f"tv:{root_id}")
+                            card: dict = {
+                                "kind": "tv_card",
+                                "tool_call_id": f"tv:{root_id}",
+                                "device_id": "tv-1",
+                                "summary": str(info.get("message") or "客廳電視已更新"),
+                            }
+                            if has_tv_req:
+                                card["request_id"] = tv_request
+                            tail_events.extend(expand_for_storage(card))
+                        elif dev == "curtain-1" and f"curtain:{root_id}" not in sent_tool_ids:
+                            sent_tool_ids.add(f"curtain:{root_id}")
+                            card = {
+                                "kind": "curtain_card",
+                                "tool_call_id": f"curtain:{root_id}",
+                                "device_id": "curtain-1",
+                                "summary": str(info.get("message") or "客廳窗簾已更新"),
+                            }
+                            if has_curtain_req:
+                                card["request_id"] = curtain_request
+                            tail_events.extend(expand_for_storage(card))
+                tail_events.append({"kind": "content", "text": run.message})
+                tail_events.append({"kind": "message_end"})
+                tail_events.append({"kind": "error" if status == "failed" else "done", "text": run.message})
+                repo.complete_assistant_run(assistant_run["id"], event.event_id, status, run.message, tail_events)
         else:
             stopped.wait(.5)

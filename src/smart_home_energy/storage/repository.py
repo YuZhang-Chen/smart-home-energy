@@ -63,7 +63,7 @@ class Repository:
         self.local = threading.local()
         with self.transaction() as db:
             old_version = db.execute("PRAGMA user_version").fetchone()[0]
-            if old_version > 4:
+            if old_version > 5:
                 raise ValueError("資料庫版本較新，拒絕降版")
             db.executescript("""
                 CREATE TABLE IF NOT EXISTS meta(key TEXT PRIMARY KEY, value TEXT NOT NULL);
@@ -92,6 +92,8 @@ class Repository:
             db.execute("CREATE TABLE IF NOT EXISTS delegations(id TEXT PRIMARY KEY, root_id TEXT NOT NULL, device_id TEXT NOT NULL, task_id TEXT, data TEXT NOT NULL)")
             db.execute("CREATE TABLE IF NOT EXISTS energy_segments(device_id TEXT, boot_id TEXT, sequence INTEGER, task_id TEXT, run_id TEXT, start TEXT, end TEXT, power_w REAL, PRIMARY KEY(device_id,boot_id,sequence))")
             db.execute("CREATE TABLE IF NOT EXISTS bulb_actions(id TEXT PRIMARY KEY, request_id TEXT UNIQUE, status TEXT NOT NULL, data TEXT NOT NULL, created TEXT NOT NULL, updated TEXT NOT NULL)")
+            db.execute("CREATE TABLE IF NOT EXISTS device_actions(id TEXT PRIMARY KEY, device_id TEXT NOT NULL, request_id TEXT UNIQUE, status TEXT NOT NULL, data TEXT NOT NULL, created TEXT NOT NULL, updated TEXT NOT NULL)")
+            db.execute("CREATE INDEX IF NOT EXISTS device_actions_device ON device_actions(device_id, status)")
             db.execute("CREATE TABLE IF NOT EXISTS assistant_messages(id TEXT PRIMARY KEY, thread_id TEXT NOT NULL, role TEXT NOT NULL, content TEXT NOT NULL, created TEXT NOT NULL)")
             db.execute("CREATE INDEX IF NOT EXISTS assistant_messages_thread ON assistant_messages(thread_id, created)")
             db.execute("CREATE TABLE IF NOT EXISTS assistant_runs(id TEXT PRIMARY KEY, thread_id TEXT NOT NULL, message_id TEXT NOT NULL, root_id TEXT NOT NULL UNIQUE, status TEXT NOT NULL, response TEXT, created TEXT NOT NULL, updated TEXT NOT NULL)")
@@ -99,7 +101,7 @@ class Repository:
             db.execute("CREATE INDEX IF NOT EXISTS assistant_events_run ON assistant_events(run_id, sequence)")
             if old_version < 4:
                 self._import_legacy_conversation(db)
-            db.execute("PRAGMA user_version=4")
+            db.execute("PRAGMA user_version=5")
 
     @staticmethod
     def _import_legacy_conversation(db):
@@ -399,6 +401,48 @@ class Repository:
             cur = db.execute("INSERT INTO assistant_events(run_id,payload,created) VALUES (?,?,?)", (run_id, json.dumps(encode(payload), ensure_ascii=False, allow_nan=False), utcnow().isoformat()))
             return int(cur.lastrowid)
 
+    def append_assistant_frames(self, run_id: str, payloads: list[dict]) -> list[int]:
+        """Persist one or more AG-UI frame payloads with distinct monotonic sequence cursors."""
+        sequences: list[int] = []
+        now = utcnow().isoformat()
+        with self.transaction() as db:
+            for payload in payloads:
+                cur = db.execute(
+                    "INSERT INTO assistant_events(run_id,payload,created) VALUES (?,?,?)",
+                    (run_id, json.dumps(encode(payload), ensure_ascii=False, allow_nan=False), now),
+                )
+                sequences.append(int(cur.lastrowid))
+        return sequences
+
+    def complete_assistant_run(
+        self,
+        run_id: str,
+        event_id: str | None,
+        status: str,
+        reply_text: str,
+        events: list[dict],
+    ) -> None:
+        """Atomically persist assistant reply, terminal/card events, run status, and event completion."""
+        now = utcnow().isoformat()
+        with self.transaction() as db:
+            row = db.execute("SELECT thread_id, status FROM assistant_runs WHERE id=?", (run_id,)).fetchone()
+            if row and row["status"] not in {"completed", "needs_details", "partial_success", "failed"}:
+                db.execute(
+                    "INSERT OR IGNORE INTO assistant_messages(id,thread_id,role,content,created) VALUES (?,?,?,?,?)",
+                    (f"assistant:{run_id}", row["thread_id"], "assistant", reply_text, now),
+                )
+                for payload in events:
+                    db.execute(
+                        "INSERT INTO assistant_events(run_id,payload,created) VALUES (?,?,?)",
+                        (run_id, json.dumps(encode(payload), ensure_ascii=False, allow_nan=False), now),
+                    )
+                db.execute(
+                    "UPDATE assistant_runs SET status=?,response=COALESCE(?,response),updated=? WHERE id=?",
+                    (status, reply_text, now, run_id),
+                )
+            if event_id:
+                db.execute("UPDATE events SET status='done' WHERE id=?", (event_id,))
+
     def assistant_events(self, run_id: str, after: int = 0) -> list[dict]:
         with self.transaction() as db:
             return [{"sequence": row[0], "payload": json.loads(row[1]), "created": row[2]} for row in db.execute("SELECT sequence,payload,created FROM assistant_events WHERE run_id=? AND sequence>? ORDER BY sequence", (run_id, after))]
@@ -436,6 +480,28 @@ class Repository:
                        "ON CONFLICT(request_id) DO UPDATE SET status=excluded.status,data=excluded.data,updated=excluded.updated",
                        (request_id, request_id, status, json.dumps(encode(data), allow_nan=False), now, now))
 
+    def device_action(self, request_id: str) -> dict | None:
+        with self.transaction() as db:
+            row = db.execute("SELECT * FROM device_actions WHERE request_id=?", (request_id,)).fetchone()
+            return {**dict(row), "data": json.loads(row["data"])} if row else None
+
+    def active_device_action(self, device_id: str) -> dict | None:
+        with self.transaction() as db:
+            row = db.execute(
+                "SELECT * FROM device_actions WHERE device_id=? AND status IN ('dispatched','accepted') ORDER BY rowid LIMIT 1",
+                (device_id,),
+            ).fetchone()
+            return {**dict(row), "data": json.loads(row["data"])} if row else None
+
+    def save_device_action(self, device_id: str, request_id: str, status: str, data: dict) -> None:
+        with self.transaction() as db:
+            now = utcnow().isoformat()
+            db.execute(
+                "INSERT INTO device_actions(id,device_id,request_id,status,data,created,updated) VALUES (?,?,?,?,?,?,?) "
+                "ON CONFLICT(request_id) DO UPDATE SET status=excluded.status,data=excluded.data,updated=excluded.updated",
+                (request_id, device_id, request_id, status, json.dumps(encode(data), allow_nan=False), now, now),
+            )
+
     def event(self, key: str, task_id: str | None, payload: dict) -> None:
         with self.transaction() as db:
             db.execute("INSERT OR IGNORE INTO events(id,key,task_id,payload) VALUES (?,?,?,?)",
@@ -454,8 +520,82 @@ class Repository:
             db.execute("UPDATE events SET status='done' WHERE id=?", (event_id,))
 
     def recover_events(self) -> None:
+        """Recover interrupted events and stranded assistant runs on controller startup."""
+        now = utcnow().isoformat()
         with self.transaction() as db:
             db.execute("UPDATE events SET status='pending' WHERE status='running'")
+            stranded = db.execute(
+                "SELECT id, thread_id, root_id, status FROM assistant_runs WHERE status IN ('pending','running')"
+            ).fetchall()
+            for run in stranded:
+                run_id = run["id"]
+                root_id = run["root_id"]
+                event_key = f"household:{root_id}"
+                event_row = db.execute(
+                    "SELECT id, status FROM events WHERE key=? ORDER BY rowid DESC LIMIT 1",
+                    (event_key,),
+                ).fetchone()
+                req_row = db.execute(
+                    "SELECT status FROM requests WHERE id=?",
+                    (f"assistant:{root_id}",),
+                ).fetchone()
+                if event_row and event_row["status"] == "pending":
+                    # Interrupted mid-execution; worker will idempotently resume.
+                    db.execute("UPDATE assistant_runs SET status='pending', updated=? WHERE id=?", (now, run_id))
+                    continue
+                if req_row and req_row["status"] == "pending":
+                    # Request not yet converted to event by controller; safe to stay pending.
+                    db.execute("UPDATE assistant_runs SET status='pending', updated=? WHERE id=?", (now, run_id))
+                    continue
+                # Event already finished (or missing) before assistant_runs finalized -> reconcile to terminal state.
+                final_status = "failed"
+                reply_text = "服務重啟導致上一筆對話中斷，請重新送出需求或查看診斷紀錄。"
+                if event_row:
+                    agent_rows = db.execute("SELECT data FROM agent_runs ORDER BY rowid DESC LIMIT 50").fetchall()
+                    for agent_row in agent_rows:
+                        try:
+                            info = json.loads(agent_row["data"])
+                        except (TypeError, json.JSONDecodeError):
+                            continue
+                        if info.get("event_id") == event_row["id"] and not info.get("parent_id"):
+                            cand_status = info.get("status")
+                            if cand_status in {"completed", "needs_details", "partial_success", "failed"}:
+                                final_status = cand_status
+                            if isinstance(info.get("message"), str) and info["message"].strip():
+                                reply_text = info["message"]
+                            break
+                db.execute(
+                    "INSERT OR IGNORE INTO assistant_messages(id,thread_id,role,content,created) VALUES (?,?,?,?,?)",
+                    (f"assistant:{run_id}", run["thread_id"], "assistant", reply_text, now),
+                )
+                existing_events = db.execute(
+                    "SELECT payload FROM assistant_events WHERE run_id=? ORDER BY sequence",
+                    (run_id,),
+                ).fetchall()
+                existing_kinds = set()
+                for er in existing_events:
+                    try:
+                        existing_kinds.add(json.loads(er["payload"]).get("kind"))
+                    except (TypeError, json.JSONDecodeError):
+                        pass
+                tail: list[dict] = []
+                if "finished" not in existing_kinds:
+                    tail.append({"kind": "finished"})
+                if "content" not in existing_kinds:
+                    tail.append({"kind": "content", "text": reply_text})
+                if "message_end" not in existing_kinds:
+                    tail.append({"kind": "message_end"})
+                if "done" not in existing_kinds and "error" not in existing_kinds:
+                    tail.append({"kind": "error" if final_status == "failed" else "done", "text": reply_text})
+                for payload in tail:
+                    db.execute(
+                        "INSERT INTO assistant_events(run_id,payload,created) VALUES (?,?,?)",
+                        (run_id, json.dumps(encode(payload), ensure_ascii=False, allow_nan=False), now),
+                    )
+                db.execute(
+                    "UPDATE assistant_runs SET status=?, response=COALESCE(?,response), updated=? WHERE id=?",
+                    (final_status, reply_text, now, run_id),
+                )
 
     def audit(self, kind: str, data: Any) -> None:
         with self.transaction() as db:
@@ -506,7 +646,7 @@ class Repository:
             db.execute("INSERT INTO tool_logs(run_id,data) VALUES (?,?)", (run_id, json.dumps(encode(data), allow_nan=False)))
 
     def records(self, table: str, limit: int = 50) -> list[dict]:
-        if table not in {"agent_runs", "tool_logs", "samples", "audit", "requests", "commands", "plans", "delegations", "energy_segments", "bulb_actions"}:
+        if table not in {"agent_runs", "tool_logs", "samples", "audit", "requests", "commands", "plans", "delegations", "energy_segments", "bulb_actions", "device_actions"}:
             raise ValueError("不允許的紀錄查詢")
         with self.transaction() as db:
             rows = db.execute(f"SELECT * FROM {table} ORDER BY rowid DESC LIMIT ?", (limit,)).fetchall()
