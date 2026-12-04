@@ -4,12 +4,21 @@ from dataclasses import dataclass
 from datetime import datetime
 import math
 
-from smart_home_energy.core.domain import aware
+from smart_home_energy.core.domain import aware, number
 
 
 BULB_ID = "bulb-1"
 MIN_MIRED = 154  # approximately 6500 K
 MAX_MIRED = 370  # approximately 2700 K
+STANDBY_POWER_W = 0.3
+ACTIVE_POWER_SPAN_W = 8.7  # rated 9.0 W LED at max brightness (level=254)
+
+
+def power_w(state: "BulbState") -> float:
+    """Return instantaneous power draw (W) for the given bulb state."""
+    if not state.power:
+        return STANDBY_POWER_W
+    return STANDBY_POWER_W + ACTIVE_POWER_SPAN_W * state.level / 254
 
 
 def percent_to_level(percent: float) -> int:
@@ -107,6 +116,8 @@ class BulbState:
     last_command_id: str | None = None
     action_id: str | None = None
     fault: str | None = None
+    power_w: float = 0.0
+    energy_kwh: float = 0.0
     device_id: str = BULB_ID
     protocol_version: int = 2
 
@@ -120,3 +131,5 @@ class BulbState:
             raise ValueError("燈泡狀態型別不合法")
         level_to_percent(self.level)
         mired_to_kelvin(self.mired)
+        number(self.power_w, "power_w")
+        number(self.energy_kwh, "energy_kwh")

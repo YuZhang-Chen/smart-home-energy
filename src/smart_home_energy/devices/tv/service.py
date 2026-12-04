@@ -27,9 +27,13 @@ from smart_home_energy.devices.tv.domain import (
     TVResult,
     TVState,
     fresh,
+    power_w,
 )
 from smart_home_energy.devices.washer.service import WasherTransport
 from smart_home_energy.storage.repository import Repository
+from smart_home_energy.transport.simulator import integrate_energy
+
+MAX_INTEGRATION_SECONDS = 60.0
 
 
 class VirtualTV:
@@ -41,21 +45,31 @@ class VirtualTV:
         previous = repo.meta("tv_state")
         if previous:
             state = decode(TVState, previous)
-            self.state = replace(
+            restored = replace(
                 state,
                 boot_id=uuid4().hex,
                 sequence=0,
                 observed_at=real,
             )
+            self.state = replace(restored, power_w=power_w(restored))
         else:
-            self.state = TVState(uuid4().hex, 0, real)
+            initial = TVState(uuid4().hex, 0, real)
+            self.state = replace(initial, power_w=power_w(initial))
         with repo.transaction():
             repo.set_meta("tv_state", self.state)
 
     def tick(self, real: datetime | None = None) -> TVState:
         real = aware(real or utcnow())
         with self.repo.transaction():
-            state = replace(self.state, sequence=self.state.sequence + 1, observed_at=real)
+            elapsed = (real - self.state.observed_at).total_seconds()
+            delta_kwh = integrate_energy(power_w(self.state), elapsed) if 0 < elapsed <= MAX_INTEGRATION_SECONDS else 0.0
+            state = replace(
+                self.state,
+                sequence=self.state.sequence + 1,
+                observed_at=real,
+                energy_kwh=self.state.energy_kwh + delta_kwh,
+            )
+            state = replace(state, power_w=power_w(state))
             self.state = state
             self.repo.set_meta("tv_state", state)
             return state
@@ -91,7 +105,7 @@ class VirtualTV:
                     playback = self.state.playback if command.playback is None else command.playback
                     if not power:
                         playback = "stopped"
-                    self.state = replace(
+                    next_state = replace(
                         self.state,
                         power=power,
                         volume=volume,
@@ -104,6 +118,7 @@ class VirtualTV:
                         action_id=command.action_id,
                         fault=None,
                     )
+                    self.state = replace(next_state, power_w=power_w(next_state))
                     self.repo.set_meta("tv_state", self.state)
                 result = TVResult(
                     command.command_id,

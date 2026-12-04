@@ -2,6 +2,41 @@
 
 記錄各版本的重要變更，最新版本放最上方。格式參考 [Sample CHANGELOG](https://gist.github.com/juampynr/4c18214a8eb554084e21d6e288a18a2c)，使用版本號、日期及 Added／Changed／Fixed 分類；版本 commit 以對應的 `v{版本號}:` 開頭。既有未編版紀錄保留原標題。
 
+## [v1.7.2] - 2026-12-04
+
+將智慧燈泡（`bulb-1`）、智慧電視（`tv-1`）與智慧窗簾（`curtain-1`）納入耗電計算：由虛擬設備自行回報功率與累計用電，HEMS 以每小時桶記錄非任務用電，並併入用電紀錄頁、設備卡片與家庭費用估算。對應 commit：`v1.7.2: add device-reported power and energy for bulb, TV and curtain`。
+
+### Added
+
+- `BulbState`／`TVState`／`CurtainState` 新增 `power_w`、`energy_kwh` 欄位（維持 `protocol_version = 2`，舊狀態可解碼；Matter Bridge 以 snapshot 原樣轉送，無需修改）。
+- 各設備 `domain.py` 新增 `power_w(state)` 功率模型：燈泡待機 0.3 W／最高 9 W（隨亮度線性）、電視待機 0.5 W／停止或暫停 55 W／播放 80 W（未靜音加 `0.05 × 音量`）、窗簾待機 0.5 W／移動 30 W。
+- 虛擬設備於每次 `tick()` 與命令處理前積分用電（重用 `integrate_energy`），重啟保留累計值，超過 60 秒的間隔視為停機不積分。
+- 新增 `device_energy` 表，以「設備 × 整點（UTC）」累加非任務用電（UPSERT，跨整點依時間比例拆分），每台每天最多 24 列；以只往前推進的計量基準點（meta `energy_meter:<設備>`）計算差值，延遲的舊狀態不會重複計入；HEMS 長時間停機後差值最多往回分攤 24 小時。
+- `core/tariffs.py` 新增 `metered_segments`、`device_usage_summary`：依台北時區計算每台設備今日／本月 kWh 與費用，視窗具上下界（未來排程不計入今日）。
+- `/api/energy` 新增 `devices` 與 `total_power_w`；用電紀錄頁新增「各設備用電」表與全屋總功率趨勢（依時間點加總各設備最新功率），燈泡、電視、窗簾卡片新增「即時功率／累計用電」。
+- 新增 `tests/test_device_energy.py`（17 項）與前端 EnergyView／設備卡片測試。
+
+### Changed
+
+- 家庭增量費用改為已核准任務分段加上**本月**設備回報用電，合併後一次計價。
+- 費用無法計算（缺當月基準用電、缺離峰日曆等）時，API 回傳 `null`、頁面顯示「—」，不再顯示 NT$ 0.00 或回應 HTTP 500。
+- 任務表設備名稱改用對照表，支援 5 台設備。
+
+### Validation
+
+- 後端 pytest：182 passed、4 skipped、2 failed；失敗為 `test_phase2.py` 兩項冷氣舒適度測試，於未修改的 HEAD 同樣失敗（11/16 移除「時段內無法達到舒適範圍」檢查後測試未同步），與本次無關。
+- 前端 Vitest 32/32 與 `npm run build` 通過。
+- MQTT 模式實機驗收：燈泡 100% 9.0 W、電視播放音量 40 為 82.0 W、窗簾移動 30 W 後回到 0.5 W，每 5 秒用電增量與模型一致，`device_energy` 維持每小時一列。Matter 模式未重新驗收。
+- 實作由 Antigravity（agy）依計畫完成第一版，Claude Code 與 agy 交叉 code review 兩輪後修正。
+
+### Known limitations
+
+- 設備用電以小時為單位計價；台電時間電價若在非整點切換，邊界小時的費用會有些微誤差。
+- 官方時間電價下 `split_segments` 以每分鐘切分，資料累積一個月後 `/api/energy` 計算量偏高，尚未最佳化。
+- 家庭增量費用中的任務分段仍包含歷史已核准任務，未限定月份。
+
+---
+
 ## [v1.7.1] - 2026-11-30
 
 - 將智慧窗簾（`curtain-1`）與智慧電視（`tv-1`）升級為獨立虛擬設備、獨立 SQLite、MQTT／Matter Bridge（Endpoint 5、6）雙軌傳輸與回報確認架構，移除 JSON 檔雙寫與寫死 `fresh: True`。

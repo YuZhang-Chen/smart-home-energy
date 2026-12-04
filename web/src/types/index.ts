@@ -155,6 +155,8 @@ export interface BulbState {
   mired: number;
   transitioning: boolean;
   fault: string | null;
+  power_w?: number;
+  energy_kwh?: number;
 }
 export interface LightingRuleConfig {
   enabled: boolean;
@@ -211,6 +213,8 @@ export interface CurtainState {
   transitioning?: boolean;
   fault?: string | null;
   duration_seconds?: number;
+  power_w?: number;
+  energy_kwh?: number;
 }
 export interface CurtainSchedule {
   id: string;
@@ -238,6 +242,8 @@ export interface TVState {
   boot_id?: string;
   state_version?: number;
   fault?: string | null;
+  power_w?: number;
+  energy_kwh?: number;
 }
 export interface TVSnapshot {
   state: TVState | null;

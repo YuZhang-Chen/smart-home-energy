@@ -7,12 +7,15 @@ import os
 import time
 from uuid import uuid4
 
-from smart_home_energy.devices.bulb.domain import BulbCommand, BulbResult, BulbState
+from smart_home_energy.devices.bulb.domain import BulbCommand, BulbResult, BulbState, power_w
 from smart_home_energy.core.config import Settings, HemsSettings
 from smart_home_energy.core.domain import decode, encode, utcnow
 from smart_home_energy.storage.repository import Repository
 from smart_home_energy.core.service_lock import service_lock
 from smart_home_energy.devices.washer.service import WasherTransport
+from smart_home_energy.transport.simulator import integrate_energy
+
+MAX_INTEGRATION_SECONDS = 60.0
 
 
 @dataclass(frozen=True)
@@ -35,10 +38,12 @@ class VirtualBulb:
         unfinished = repo.meta("bulb_transition")
         if previous:
             state = decode(BulbState, previous)
-            self.state = replace(state, boot_id=uuid4().hex, sequence=0, observed_at=real,
-                                 transitioning=False, fault="漸變因設備重啟中斷" if unfinished else state.fault)
+            restored = replace(state, boot_id=uuid4().hex, sequence=0, observed_at=real,
+                               transitioning=False, fault="漸變因設備重啟中斷" if unfinished else state.fault)
+            self.state = replace(restored, power_w=power_w(restored))
         else:
-            self.state = BulbState(uuid4().hex, 0, real)
+            initial = BulbState(uuid4().hex, 0, real)
+            self.state = replace(initial, power_w=power_w(initial))
         self.transition: BulbTransition | None = None
         with repo.transaction():
             repo.set_meta("bulb_state", self.state)
@@ -47,7 +52,14 @@ class VirtualBulb:
     def tick(self, real: datetime | None = None) -> BulbState:
         real = real or utcnow()
         with self.repo.transaction():
-            state = replace(self.state, sequence=self.state.sequence + 1, observed_at=real)
+            elapsed = (real - self.state.observed_at).total_seconds()
+            delta_kwh = integrate_energy(power_w(self.state), elapsed) if 0 < elapsed <= MAX_INTEGRATION_SECONDS else 0.0
+            state = replace(
+                self.state,
+                sequence=self.state.sequence + 1,
+                observed_at=real,
+                energy_kwh=self.state.energy_kwh + delta_kwh,
+            )
             t = self.transition
             if t:
                 span = (t.end - t.start).total_seconds()
@@ -60,6 +72,7 @@ class VirtualBulb:
                     state = replace(state, power=t.final_power, level=t.stored_level, mired=t.to_mired)
                     self.transition = None
                     self.repo.set_meta("bulb_transition", None)
+            state = replace(state, power_w=power_w(state))
             self.state = state
             self.repo.set_meta("bulb_state", state)
             return state
@@ -99,6 +112,7 @@ class VirtualBulb:
                     self.state = replace(self.state, state_version=self.state.state_version + 1,
                                          generation=command.generation, last_command_id=command.command_id,
                                          action_id=command.action_id, fault=None)
+                    self.state = replace(self.state, power_w=power_w(self.state))
                     self.repo.set_meta("bulb_state", self.state)
                 result = BulbResult(command.command_id, command.action_id, True, "已受理；請以狀態確認",
                                     self.state.boot_id, self.state.state_version)

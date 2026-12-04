@@ -6,9 +6,16 @@ from dataclasses import dataclass
 from datetime import datetime
 import math
 
-from smart_home_energy.core.domain import aware
+from smart_home_energy.core.domain import aware, number
 
 CURTAIN_ID = "curtain-1"
+STANDBY_POWER_W = 0.5
+MOTOR_POWER_W = 30.0
+
+
+def power_w(state: CurtainState) -> float:
+    """Return instantaneous power draw (W) for the given curtain state."""
+    return MOTOR_POWER_W if (state.transitioning or state.status == "moving") else STANDBY_POWER_W
 
 
 def percent_to_lift_100ths(percent: float) -> int:
@@ -96,6 +103,8 @@ class CurtainState:
     last_command_id: str | None = None
     action_id: str | None = None
     fault: str | None = None
+    power_w: float = 0.0
+    energy_kwh: float = 0.0
     device_id: str = CURTAIN_ID
     protocol_version: int = 2
 
@@ -113,3 +122,5 @@ class CurtainState:
             raise ValueError("窗簾目標位置不合法")
         if type(self.duration_seconds) not in (int, float) or not math.isfinite(self.duration_seconds) or not 0 <= self.duration_seconds <= 120:
             raise ValueError("窗簾移動時間不合法")
+        number(self.power_w, "power_w")
+        number(self.energy_kwh, "energy_kwh")

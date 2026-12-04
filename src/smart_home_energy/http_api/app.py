@@ -161,10 +161,27 @@ def create_app(repo: Repository | None = None, hems: HemsSettings | None = None,
 
     @app.get("/api/energy")
     def energy():
-        from smart_home_energy.core.tariffs import household_estimate
+        from smart_home_energy.core.tariffs import device_usage_summary, household_estimate, selected_tariff
         with repo.transaction() as db:
             samples = [{"device_id": row[0], **json.loads(row[1])} for row in db.execute("SELECT device_id,data FROM samples ORDER BY id DESC LIMIT 900")]
-        return {"incremental_cost": household_estimate(repo, hems.tariff()), "tasks": repo.recent_tasks(), "samples": list(reversed(samples))}
+        tariff = selected_tariff(repo, hems.tariff())
+        devices = device_usage_summary(repo, tariff)
+        total_power_w = sum(item["power_w"] for item in devices)
+        # Unpriceable (e.g. no baseline kWh or calendar for this month): report null, not 0 or a 500.
+        if any(item["month_cost"] is None for item in devices):
+            incremental_cost = None
+        else:
+            try:
+                incremental_cost = household_estimate(repo, hems.tariff())
+            except (ValueError, KeyError):
+                incremental_cost = None
+        return {
+            "incremental_cost": incremental_cost,
+            "total_power_w": total_power_w,
+            "devices": devices,
+            "tasks": repo.recent_tasks(),
+            "samples": list(reversed(samples)),
+        }
 
     @app.get("/api/lighting")
     def lighting():

@@ -6,7 +6,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Literal
 
-from smart_home_energy.core.domain import aware
+from smart_home_energy.core.domain import aware, number
 
 TV_ID = "tv-1"
 INPUT_SOURCES = ("HDMI1", "HDMI2", "HDMI3", "HDMI4")
@@ -16,6 +16,20 @@ PlaybackState = Literal["playing", "paused", "stopped"]
 
 INPUT_TO_MATTER_INDEX = {name: idx for idx, name in enumerate(INPUT_SOURCES)}
 PLAYBACK_TO_MATTER_STATE = {"playing": 0, "paused": 1, "stopped": 2}
+
+STANDBY_POWER_W = 0.5
+IDLE_ACTIVE_POWER_W = 55.0
+PLAYING_POWER_W = 80.0
+VOLUME_POWER_PER_UNIT_W = 0.05
+
+
+def power_w(state: TVState) -> float:
+    """Return instantaneous power draw (W) for the given TV state."""
+    if not state.power:
+        return STANDBY_POWER_W
+    base = PLAYING_POWER_W if state.playback == "playing" else IDLE_ACTIVE_POWER_W
+    audio = 0.0 if state.muted else VOLUME_POWER_PER_UNIT_W * state.volume
+    return base + audio
 
 
 def volume_to_level(volume: int) -> int:
@@ -111,6 +125,8 @@ class TVState:
     last_command_id: str | None = None
     action_id: str | None = None
     fault: str | None = None
+    power_w: float = 0.0
+    energy_kwh: float = 0.0
     device_id: str = TV_ID
     protocol_version: int = 2
 
@@ -128,3 +144,5 @@ class TVState:
             raise ValueError("電視訊號源不合法")
         if self.playback not in PLAYBACK_STATES:
             raise ValueError("電視播放狀態不合法")
+        number(self.power_w, "power_w")
+        number(self.energy_kwh, "energy_kwh")

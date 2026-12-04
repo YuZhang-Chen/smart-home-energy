@@ -19,6 +19,9 @@ type InputSource = "HDMI1" | "HDMI2" | "HDMI3" | "HDMI4";
 type Playback = "playing" | "paused" | "stopped";
 type SubmitFn = (kind: string, payload: Record<string, unknown>) => void;
 
+const finite = (value: number | undefined, digits = 0) =>
+  value === undefined || !Number.isFinite(value) ? "—" : value.toFixed(digits);
+
 interface TVControlProps {
   power: boolean;
   onPowerChange: (power: boolean) => void;
@@ -255,6 +258,23 @@ export default function TVControl({
             ? `運作中 · ${input} · 音量 ${muted ? "靜音" : `${volume}%`}`
             : "待機中 · 尚未開啟電視"}
         </span>
+      </div>
+
+      <div className="telemetry-grid">
+        <div className="metric">
+          <span>即時功率</span>
+          <strong>
+            {finite(tvState?.power_w, 1)}
+            <small> W</small>
+          </strong>
+        </div>
+        <div className="metric">
+          <span>累計用電</span>
+          <strong>
+            {finite(tvState?.energy_kwh, 3)}
+            <small> kWh</small>
+          </strong>
+        </div>
       </div>
 
       {/* 電源 */}

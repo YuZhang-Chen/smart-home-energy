@@ -24,12 +24,15 @@ from smart_home_energy.devices.curtain.domain import (
     CurtainResult,
     CurtainState,
     fresh,
+    power_w,
 )
 from smart_home_energy.devices.washer.service import WasherTransport
 from smart_home_energy.storage.repository import Repository
+from smart_home_energy.transport.simulator import integrate_energy
 
 SCHEDULES_META_KEY = "curtain_schedules"
 SCHEDULER_STATE_KEY = "curtain_scheduler_state"
+MAX_INTEGRATION_SECONDS = 60.0
 
 
 @dataclass(frozen=True)
@@ -50,7 +53,7 @@ class VirtualCurtain:
         unfinished = repo.meta("curtain_transition")
         if previous:
             state = decode(CurtainState, previous)
-            self.state = replace(
+            restored = replace(
                 state,
                 boot_id=uuid4().hex,
                 sequence=0,
@@ -60,8 +63,10 @@ class VirtualCurtain:
                 transitioning=False,
                 fault="移動因設備重啟中斷" if unfinished else state.fault,
             )
+            self.state = replace(restored, power_w=power_w(restored))
         else:
-            self.state = CurtainState(uuid4().hex, 0, real)
+            initial = CurtainState(uuid4().hex, 0, real)
+            self.state = replace(initial, power_w=power_w(initial))
         self.transition: CurtainTransition | None = None
         with repo.transaction():
             repo.set_meta("curtain_state", self.state)
@@ -70,7 +75,14 @@ class VirtualCurtain:
     def tick(self, real: datetime | None = None) -> CurtainState:
         real = aware(real or utcnow())
         with self.repo.transaction():
-            state = replace(self.state, sequence=self.state.sequence + 1, observed_at=real)
+            elapsed = (real - self.state.observed_at).total_seconds()
+            delta_kwh = integrate_energy(power_w(self.state), elapsed) if 0 < elapsed <= MAX_INTEGRATION_SECONDS else 0.0
+            state = replace(
+                self.state,
+                sequence=self.state.sequence + 1,
+                observed_at=real,
+                energy_kwh=self.state.energy_kwh + delta_kwh,
+            )
             t = self.transition
             if t:
                 span = (t.end - t.start).total_seconds()
@@ -87,6 +99,7 @@ class VirtualCurtain:
                 if done:
                     self.transition = None
                     self.repo.set_meta("curtain_transition", None)
+            state = replace(state, power_w=power_w(state))
             self.state = state
             self.repo.set_meta("curtain_state", state)
             return state
@@ -166,6 +179,7 @@ class VirtualCurtain:
                                 action_id=command.action_id,
                                 fault=None,
                             )
+                    self.state = replace(self.state, power_w=power_w(self.state))
                     self.repo.set_meta("curtain_state", self.state)
                 result = CurtainResult(
                     command.command_id,

@@ -2,6 +2,7 @@
 
 from contextlib import contextmanager
 from dataclasses import dataclass
+from datetime import timedelta
 import json
 from pathlib import Path
 import sqlite3
@@ -13,6 +14,23 @@ from smart_home_energy.core.domain import ApprovalEnvelope, LogicalClock, Plan, 
 from smart_home_energy.devices.ac.domain import ACConstraints, ACPlan, ACApproval, validate_ac
 
 TERMINAL = {"completed", "cancelled", "aborted", "resolved"}
+MAX_METERED_SPREAD = timedelta(hours=24)
+
+
+def hourly_split(start, end, energy_kwh: float) -> list[tuple[str, float]]:
+    """Spread energy used over [start, end) across UTC hour buckets, proportional to time."""
+    from datetime import UTC
+    start, end = start.astimezone(UTC), end.astimezone(UTC)
+    total = (end - start).total_seconds()
+    if total <= 0:
+        return []
+    parts, cursor = [], start
+    while cursor < end:
+        bucket = cursor.replace(minute=0, second=0, microsecond=0)
+        stop = min(end, bucket + timedelta(hours=1))
+        parts.append((bucket.isoformat(), energy_kwh * (stop - cursor).total_seconds() / total))
+        cursor = stop
+    return parts
 
 
 @dataclass(frozen=True)
@@ -91,6 +109,11 @@ class Repository:
             db.execute("CREATE UNIQUE INDEX IF NOT EXISTS active_per_device ON tasks(device_id) WHERE active=1")
             db.execute("CREATE TABLE IF NOT EXISTS delegations(id TEXT PRIMARY KEY, root_id TEXT NOT NULL, device_id TEXT NOT NULL, task_id TEXT, data TEXT NOT NULL)")
             db.execute("CREATE TABLE IF NOT EXISTS energy_segments(device_id TEXT, boot_id TEXT, sequence INTEGER, task_id TEXT, run_id TEXT, start TEXT, end TEXT, power_w REAL, PRIMARY KEY(device_id,boot_id,sequence))")
+            # Hourly buckets of non-task device energy; the earlier per-state layout grew one row per second.
+            if "boot_id" in {r[1] for r in db.execute("PRAGMA table_info(device_energy)")}:
+                db.execute("DROP TABLE device_energy")
+            db.execute("CREATE TABLE IF NOT EXISTS device_energy(device_id TEXT NOT NULL, bucket_start TEXT NOT NULL, energy_kwh REAL NOT NULL, updated TEXT NOT NULL, PRIMARY KEY(device_id,bucket_start))")
+            db.execute("CREATE INDEX IF NOT EXISTS device_energy_bucket ON device_energy(bucket_start)")
             db.execute("CREATE TABLE IF NOT EXISTS bulb_actions(id TEXT PRIMARY KEY, request_id TEXT UNIQUE, status TEXT NOT NULL, data TEXT NOT NULL, created TEXT NOT NULL, updated TEXT NOT NULL)")
             db.execute("CREATE TABLE IF NOT EXISTS device_actions(id TEXT PRIMARY KEY, device_id TEXT NOT NULL, request_id TEXT UNIQUE, status TEXT NOT NULL, data TEXT NOT NULL, created TEXT NOT NULL, updated TEXT NOT NULL)")
             db.execute("CREATE INDEX IF NOT EXISTS device_actions_device ON device_actions(device_id, status)")
@@ -618,6 +641,30 @@ class Repository:
                 if elapsed > 0 and delta > 0:
                     db.execute("INSERT OR IGNORE INTO energy_segments VALUES (?,?,?,?,?,?,?,?)", (state.device_id, state.boot_id,
                         state.sequence, state.task_id, state.run_id, start.isoformat(), state.logical_at.isoformat(), delta * 3_600_000 / elapsed))
+            elif not getattr(state, "task_id", None) and getattr(state, "energy_kwh", None) is not None:
+                # Measure deltas from a metering baseline that only moves forward, separate from the
+                # `devices` row (which callers may rewrite), so a late report can't inflate the next delta.
+                meter_key = "energy_meter:" + state.device_id
+                meter = self.meta(meter_key) or previous
+                stale = bool(meter and meter.get("boot_id") == state.boot_id
+                             and state.sequence <= meter.get("sequence", -1))
+                if not stale:
+                    if meter and meter.get("observed_at"):
+                        before = float(meter.get("energy_kwh") or 0.0)
+                        # After a long HEMS outage, attribute the delta to at most the last day
+                        # instead of smearing it across weeks of hourly buckets.
+                        start = max(datetime.fromisoformat(meter["observed_at"]), state.observed_at - MAX_METERED_SPREAD)
+                        elapsed = (state.observed_at - start).total_seconds()
+                        delta = float(state.energy_kwh) - before
+                        if elapsed > 0 and delta > 0:
+                            for bucket, kwh in hourly_split(start, state.observed_at, delta):
+                                db.execute(
+                                    "INSERT INTO device_energy VALUES (?,?,?,?) ON CONFLICT(device_id,bucket_start) "
+                                    "DO UPDATE SET energy_kwh=energy_kwh+excluded.energy_kwh, updated=excluded.updated",
+                                    (state.device_id, bucket, kwh, state.observed_at.isoformat()),
+                                )
+                    self.set_meta(meter_key, {"boot_id": state.boot_id, "sequence": state.sequence,
+                                              "observed_at": state.observed_at.isoformat(), "energy_kwh": float(state.energy_kwh)})
             payload = json.dumps(encode(state))
             db.execute("INSERT OR REPLACE INTO devices VALUES (?,?)", (state.device_id, payload))
             db.execute("INSERT INTO samples(device_id,data) VALUES (?,?)", (state.device_id, payload))
@@ -646,7 +693,7 @@ class Repository:
             db.execute("INSERT INTO tool_logs(run_id,data) VALUES (?,?)", (run_id, json.dumps(encode(data), allow_nan=False)))
 
     def records(self, table: str, limit: int = 50) -> list[dict]:
-        if table not in {"agent_runs", "tool_logs", "samples", "audit", "requests", "commands", "plans", "delegations", "energy_segments", "bulb_actions", "device_actions"}:
+        if table not in {"agent_runs", "tool_logs", "samples", "audit", "requests", "commands", "plans", "delegations", "energy_segments", "device_energy", "bulb_actions", "device_actions"}:
             raise ValueError("不允許的紀錄查詢")
         with self.transaction() as db:
             rows = db.execute(f"SELECT * FROM {table} ORDER BY rowid DESC LIMIT ?", (limit,)).fetchall()
