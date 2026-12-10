@@ -126,6 +126,9 @@ class FanController:
                     mode = payload.get("mode")
                     timer_minutes = payload.get("timer_minutes")
 
+                    if speed is not None and mode is None and state.mode == "natural":
+                        mode = "normal"
+
                     if power is None and any(v is not None for v in (speed, oscillate, mode)):
                         power = True
 
@@ -165,7 +168,7 @@ class FanController:
                         "oscillate": desired_oscillate,
                         "mode": desired_mode,
                         "timer_minutes": desired_timer,
-                        "check_speed": speed is not None or mode == "sleep",
+                        "check_speed": False if desired_mode == "natural" else (speed is not None or mode == "sleep"),
                         "check_oscillate": oscillate is not None,
                         "check_mode": mode is not None,
                         "check_timer": timer_minutes is not None,
