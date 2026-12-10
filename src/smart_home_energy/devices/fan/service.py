@@ -242,13 +242,20 @@ def parse_fan_command(text: str, current: dict | None = None) -> dict:
     if any(k in clean for k in ("狀態", "幾檔", "開著嗎", "有開嗎", "多少瓦", "功耗")):
         return {"query_only": True}
 
-    result: dict = {}
+    neg_on = bool(re.search(r"(?:先不要|不要|別|不用)\s*(?:開|打開|開啟)", clean))
+    clean_no_neg = re.sub(r"(?:先不要|不要|別|不用)\s*(?:開|打開|開啟)", "", clean)
 
-    if any(k in clean for k in ("關電風扇", "關閉電風扇", "關風扇", "關閉風扇", "把電風扇關", "把風扇關", "關掉電風扇", "關掉風扇")):
-        result["power"] = False
-        return result
-    if any(k in clean for k in ("開電風扇", "打開電風扇", "開風扇", "打開風扇", "開啟電風扇", "開啟風扇")):
-        result["power"] = True
+    want_off = any(
+        k in clean
+        for k in ("關電風扇", "關閉電風扇", "關風扇", "關閉風扇", "把電風扇關", "把風扇關", "關掉電風扇", "關掉風扇")
+    ) or bool(re.search(r"\b(?:fan\s+off|turn\s+off(?:\s+(?:the\s+)?fan)?)\b", clean, re.I))
+
+    want_on = any(
+        k in clean_no_neg
+        for k in ("開電風扇", "打開電風扇", "開風扇", "打開風扇", "開啟電風扇", "開啟風扇")
+    ) or bool(re.search(r"\b(?:fan\s+on|turn\s+on(?:\s+(?:the\s+)?fan)?)\b", clean, re.I))
+
+    result: dict = {}
 
     if any(k in clean for k in ("停止擺頭", "取消擺頭", "不要擺頭", "關掉擺頭", "關閉擺頭", "不要轉", "停止旋轉", "固定方向")):
         result["oscillate"] = False
@@ -260,10 +267,10 @@ def parse_fan_command(text: str, current: dict | None = None) -> dict:
     if m:
         raw = m.group(1)
         result["speed"] = int(raw) if raw.isdigit() else zh_num[raw]
-    elif any(k in clean for k in ("最大風", "最強風", "開最強", "風大一點", "調大")):
+    elif any(k in clean for k in ("最大風", "最強風", "開最強", "風大一點", "開大一點", "大一點", "強一點", "調大")):
         cur_speed = (current or {}).get("speed", 2)
         result["speed"] = 5 if "最" in clean else min(5, cur_speed + 1)
-    elif any(k in clean for k in ("最小風", "最弱風", "開最弱", "風小一點", "調小")):
+    elif any(k in clean for k in ("最小風", "最弱風", "開最弱", "風小一點", "小一點", "弱一點", "調小")):
         cur_speed = (current or {}).get("speed", 2)
         result["speed"] = 1 if "最" in clean else max(1, cur_speed - 1)
 
@@ -283,8 +290,23 @@ def parse_fan_command(text: str, current: dict | None = None) -> dict:
     elif "取消定時" in clean:
         result["timer_minutes"] = 0
 
-    if not result:
+    has_positive_intent = want_on or "speed" in result or result.get("oscillate") is True or "mode" in result
+    if (want_off or neg_on) and has_positive_intent:
+        return {"conflict": True}
+
+    if neg_on:
+        if bool((current or {}).get("power")):
+            return {"power": False}
+        return {"no_op": True}
+
+    if want_off:
+        return {"power": False}
+
+    if want_on:
         result["power"] = True
+
+    if not result:
+        return {"unknown": True}
     return result
 
 if __name__ == "__main__":

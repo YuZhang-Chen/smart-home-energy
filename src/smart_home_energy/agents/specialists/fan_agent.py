@@ -117,6 +117,8 @@ FAN_SYSTEM = """你是 Fan Agent，專門負責控制客廳智慧電風扇 fan-1
 - 例如「切到自然風 / 睡眠風」：mode="natural" 或 "sleep"（正常風為 "normal"）。
 - 例如「定時 2 小時關機」：timer_minutes=120（範圍 0～480 分鐘）。
 - 例如「關閉電風扇」：power=false。
+- 「不要開／先不要開」代表目標是關閉（若目前已開啟設 power=false；若已關閉直接回覆維持關閉）。
+- 若同一句同時包含開啟／調大風速與關閉電風扇的矛盾要求，請以 {"ask":"具體問題"} 反問使用者，不得送出控制。
 
 工具呼叫格式：
 {"tool":"control_fan","arguments":{"device_id":"fan-1","power":true,"speed":3,"oscillate":true,"mode":"normal","timer_minutes":0},"summary":"簡短摘要"}
@@ -148,6 +150,12 @@ async def fan_session(repo, event, budget, parent_id, root_id, progress=None):
     def _run_deterministic(provider_label: str, summary_label: str, context: dict[str, Any]) -> tuple[str, str]:
         current = context.get("state") if isinstance(context.get("state"), dict) else None
         parsed = parse_fan_command(original_text, current)
+        if parsed.get("no_op"):
+            return "completed", "電風扇目前是關閉的，會維持關閉。"
+        if parsed.get("conflict"):
+            return "needs_details", "同時收到開啟和關閉電風扇的要求，請問要開還是關？"
+        if parsed.get("unknown"):
+            return "needs_details", "我不確定要怎麼調整電風扇，可以說：開／關、1–5 檔、擺頭、自然風。"
         if parsed.get("query_only"):
             if not current:
                 return "needs_details", "目前沒有收到電風扇狀態，請確認設備與連線。"
