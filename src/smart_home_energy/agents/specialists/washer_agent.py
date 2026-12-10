@@ -183,10 +183,12 @@ def agent_worker(repo: Repository, hems: HemsSettings, stopped):
                                 }
                             )
                         )
-                    tv_request = sha256(f"{root_id}:tv-1".encode()).hexdigest()
-                    curtain_request = sha256(f"{root_id}:curtain-1".encode()).hexdigest()
-                    has_tv_req = repo.request(tv_request) is not None
-                    has_curtain_req = repo.request(curtain_request) is not None
+                    device_card_specs = {
+                        "tv-1": ("tv_card", "tv", "客廳電視已更新"),
+                        "curtain-1": ("curtain_card", "curtain", "客廳窗簾已更新"),
+                        "fan-1": ("fan_card", "fan", "客廳電風扇已更新"),
+                        "robot-vacuum-1": ("robot_vacuum_card", "robot-vacuum", "掃地機器人已更新"),
+                    }
                     with repo.transaction() as db:
                         run_rows = db.execute("SELECT data FROM agent_runs ORDER BY rowid DESC LIMIT 20").fetchall()
                     for row in run_rows:
@@ -194,28 +196,24 @@ def agent_worker(repo: Repository, hems: HemsSettings, stopped):
                         if info.get("event_id") != event.event_id or info.get("status") != "completed":
                             continue
                         dev = info.get("device_id")
-                        if dev == "tv-1" and f"tv:{root_id}" not in sent_tool_ids:
-                            sent_tool_ids.add(f"tv:{root_id}")
-                            card: dict = {
-                                "kind": "tv_card",
-                                "tool_call_id": f"tv:{root_id}",
-                                "device_id": "tv-1",
-                                "summary": str(info.get("message") or "客廳電視已更新"),
-                            }
-                            if has_tv_req:
-                                card["request_id"] = tv_request
-                            tail_events.extend(expand_for_storage(card))
-                        elif dev == "curtain-1" and f"curtain:{root_id}" not in sent_tool_ids:
-                            sent_tool_ids.add(f"curtain:{root_id}")
-                            card = {
-                                "kind": "curtain_card",
-                                "tool_call_id": f"curtain:{root_id}",
-                                "device_id": "curtain-1",
-                                "summary": str(info.get("message") or "客廳窗簾已更新"),
-                            }
-                            if has_curtain_req:
-                                card["request_id"] = curtain_request
-                            tail_events.extend(expand_for_storage(card))
+                        spec = device_card_specs.get(dev)
+                        if not spec:
+                            continue
+                        card_kind, id_prefix, default_summary = spec
+                        tool_id = f"{id_prefix}:{root_id}"
+                        if tool_id in sent_tool_ids:
+                            continue
+                        sent_tool_ids.add(tool_id)
+                        req_id = sha256(f"{root_id}:{dev}".encode()).hexdigest()
+                        card: dict = {
+                            "kind": card_kind,
+                            "tool_call_id": tool_id,
+                            "device_id": dev,
+                            "summary": str(info.get("message") or default_summary),
+                        }
+                        if repo.request(req_id) is not None:
+                            card["request_id"] = req_id
+                        tail_events.extend(expand_for_storage(card))
                 tail_events.append({"kind": "content", "text": run.message})
                 tail_events.append({"kind": "message_end"})
                 tail_events.append({"kind": "error" if status == "failed" else "done", "text": run.message})
