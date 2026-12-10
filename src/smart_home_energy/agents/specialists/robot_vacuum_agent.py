@@ -60,10 +60,7 @@ def parse_robot_vacuum_command(text: str, current: dict[str, Any] | None) -> dic
     elif re.search(r"開始|啟動|開啟|打開|清掃|打掃|掃地|吸地|繼續|start|clean", t, re.I):
         action = "start"
 
-    is_query = bool(re.search(r"狀態|電量|進度|面積|功率|幾%|多少|在哪|查詢|看看|怎麼樣", t, re.I))
     if action is None and mode is None:
-        if is_query:
-            return {"query_only": True}
         return {"query_only": True}
 
     result: dict[str, Any] = {"query_only": False}
@@ -275,12 +272,13 @@ async def robot_vacuum_session(repo, event, budget, parent_id, root_id, progress
                     if not isinstance(error, MCPToolExecutionError):
                         repo.log_tool(run_id, {"protocol": "MCP", "role": "Robot Vacuum Agent", "device_id": ROBOT_VACUUM_ID, "error": str(error)})
                     messages.append({"role": "user", "content": json.dumps({"error": str(error)}, ensure_ascii=False)})
-    except (ProviderUnavailable, ProviderConfigurationError) as error:
+    except (ProviderUnavailable, ProviderConfigurationError):
         try:
             provider_name = "deterministic-robot-vacuum-fallback"
             status, message = _run_deterministic(provider_name, "模型不可用降級確定性掃地機器人控制", context)
-        except ValueError:
-            message = str(error)
+        except ValueError as fallback_error:
+            status = "needs_details"
+            message = str(fallback_error)
     except (ValueError, TypeError, KeyError, OverflowError) as error:
         message = str(error)
         status = "needs_details"

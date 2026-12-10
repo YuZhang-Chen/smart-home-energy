@@ -201,12 +201,15 @@ def main():
     settings, hems = Settings.from_env(), HemsSettings.from_env()
     path = os.getenv("HEMS_FAN_DB", str(hems.device_database) + ".fan")
     if os.path.abspath(path) in {
-        hems.database,
-        hems.device_database,
-        os.getenv("HEMS_BULB_DB", str(hems.device_database) + ".bulb"),
-        os.getenv("HEMS_AC_DB", str(hems.device_database) + ".ac"),
+        os.path.abspath(hems.database),
+        os.path.abspath(hems.device_database),
+        os.path.abspath(os.getenv("HEMS_BULB_DB", str(hems.device_database) + ".bulb")),
+        os.path.abspath(os.getenv("HEMS_AC_DB", str(hems.device_database) + ".ac")),
+        os.path.abspath(os.getenv("HEMS_CURTAIN_DB", str(hems.device_database) + ".curtain")),
+        os.path.abspath(os.getenv("HEMS_TV_DB", str(hems.device_database) + ".tv")),
+        os.path.abspath(os.getenv("HEMS_ROBOT_VACUUM_DB", str(hems.device_database) + ".robot-vacuum")),
     }:
-        raise ValueError("電風扇、燈泡、冷氣、洗衣與控制資料庫須分開")
+        raise ValueError("電風扇、燈泡、冷氣、窗簾、電視、掃地機器人、洗衣與控制資料庫須分開")
     with service_lock(path + ".lock"):
         fan = VirtualFan(Repository(path))
         transport = WasherTransport(settings, hems.mqtt_root, "device", FAN_ID)

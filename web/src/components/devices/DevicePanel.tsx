@@ -567,7 +567,8 @@ export default function DevicePanel({
 ) : device.id === "robot-vacuum-1" ? (
   <RobotVacuumControl
     state={home?.devices["robot-vacuum-1"]?.state ?? null}
-    busy={false}
+    fresh={home?.devices["robot-vacuum-1"]?.fresh ?? false}
+    busy={busy}
     onRefresh={onRefresh}
   />
 ) : (

@@ -1475,9 +1475,15 @@ export default function Scene({
               "fan-1",
               [3.05, 0, 1.55],
               <Fan
-                power={home?.devices["fan-1"]?.state?.power ?? false}
+                power={
+                  home?.devices["fan-1"]?.fresh === true &&
+                  (home?.devices["fan-1"]?.state?.power ?? false)
+                }
                 speed={home?.devices["fan-1"]?.state?.speed ?? 1}
-                oscillate={home?.devices["fan-1"]?.state?.oscillate ?? false}
+                oscillate={
+                  home?.devices["fan-1"]?.fresh === true &&
+                  (home?.devices["fan-1"]?.state?.oscillate ?? false)
+                }
                 reduced={reduced}
               />,
             )}

@@ -226,12 +226,13 @@ async def fan_session(repo, event, budget, parent_id, root_id, progress=None):
                     if not isinstance(error, MCPToolExecutionError):
                         repo.log_tool(run_id, {"protocol": "MCP", "role": "Fan Agent", "device_id": FAN_ID, "error": str(error)})
                     messages.append({"role": "user", "content": json.dumps({"error": str(error)}, ensure_ascii=False)})
-    except (ProviderUnavailable, ProviderConfigurationError) as error:
+    except (ProviderUnavailable, ProviderConfigurationError):
         try:
             provider_name = "deterministic-fan-fallback"
             status, message = _run_deterministic(provider_name, "模型不可用降級確定性電風扇控制", context)
-        except ValueError:
-            message = str(error)
+        except ValueError as fallback_error:
+            status = "needs_details"
+            message = str(fallback_error)
     except (ValueError, TypeError, KeyError, OverflowError) as error:
         message = str(error)
         status = "needs_details"

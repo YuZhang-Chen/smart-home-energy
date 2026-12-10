@@ -30,10 +30,12 @@ const modeNames: Record<string, string> = {
 
 export default function RobotVacuumControl({
   state,
+  fresh = false,
   busy,
   onRefresh,
 }: {
   state: RobotVacuumState | null;
+  fresh?: boolean;
   busy: boolean;
   onRefresh?: () => void;
 }) {
@@ -43,7 +45,8 @@ export default function RobotVacuumControl({
     state?.mode ?? "standard",
   );
 
-  const disabled = busy || working || !state;
+  const online = Boolean(state && fresh);
+  const disabled = busy || working || !online;
 
   useEffect(() => {
     if (state?.mode) setMode(state.mode);
@@ -156,23 +159,25 @@ export default function RobotVacuumControl({
 
       {/* 設備連線狀態 */}
       <div
-        className={`rv-status ${state ? "is-online" : "is-waiting"}`}
+        className={`rv-status ${online ? "is-online" : "is-waiting"}`}
       >
         <span className="rv-status-dot" />
 
         <div className="rv-status-info">
           <strong>
-            {state ? "設備資料已取得" : "等待設備資料"}
+            {online ? "設備資料已取得" : state ? "設備離線" : "等待設備資料"}
           </strong>
           <span>
-            {state
+            {online && state
               ? statusNames[state.status] ?? "狀態未知"
-              : "尚未取得掃地機器人的狀態"}
+              : state
+                ? "設備回報已過期，請確認掃地機器人服務與 MQTT 連線"
+                : "尚未取得掃地機器人的狀態"}
           </span>
         </div>
 
         <span className="rv-status-tag">
-          {state ? "ONLINE" : "WAITING"}
+          {online ? "ONLINE" : state ? "OFFLINE" : "WAITING"}
         </span>
       </div>
 
