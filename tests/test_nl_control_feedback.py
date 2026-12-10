@@ -27,14 +27,15 @@ from smart_home_energy.storage.repository import AgentEvent, Repository
 
 
 class _FakeProvider:
-    def __init__(self, name: str, reply: str):
+    def __init__(self, name: str, reply: str | list[str]):
         self.name = name
-        self.reply = reply
+        self.replies = [reply] if isinstance(reply, str) else list(reply)
         self.calls: list[list[dict]] = []
 
     async def complete(self, messages, timeout):
         self.calls.append(messages)
-        return self.reply
+        idx = min(len(self.calls) - 1, len(self.replies) - 1)
+        return self.replies[idx]
 
 
 class NLControlFeedbackTests(unittest.TestCase):
@@ -215,6 +216,30 @@ class NLControlFeedbackTests(unittest.TestCase):
         self.assertEqual(len(extracted), 2)
         self.assertEqual(extracted[0]["tool_name"], "render_fan_card")
         self.assertEqual(extracted[1]["tool_name"], "render_robot_vacuum_card")
+
+    def test_placeholder_ask_triggers_retry_until_concrete_question(self):
+        self._seed_devices()
+        provider = _FakeProvider(
+            "fake-vllm",
+            [
+                json.dumps({"ask": "具體問題"}, ensure_ascii=False),
+                json.dumps(
+                    {"ask": "同時收到開啟和關閉電風扇的要求，請問要開還是關？"},
+                    ensure_ascii=False,
+                ),
+            ],
+        )
+        evt = AgentEvent(
+            "evt-fan-placeholder",
+            "household:root-fan-placeholder",
+            None,
+            {"text": "風扇開大一點／fan off", "root_id": "root-fan-placeholder"},
+        )
+        run = asyncio.run(run_household(self.repo, evt, self.hems, providers=[provider]))
+        self.assertEqual(run.status, "needs_details")
+        self.assertEqual(len(provider.calls), 2)
+        self.assertNotEqual(run.message.strip(), "具體問題")
+        self.assertIn("請問要開還是關", run.message)
 
 
 if __name__ == "__main__":

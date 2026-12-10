@@ -10,13 +10,16 @@ from smart_home_energy.core.config import HemsSettings
 from smart_home_energy.core.domain import encode
 from smart_home_energy.storage.repository import Repository, AgentRun
 from smart_home_energy.agents.runtime import (
-    ProviderUnavailable, ProviderConfigurationError, configured_providers,
+    ProviderUnavailable,
+    ProviderConfigurationError,
+    configured_providers,
+    validate_agent_reply_text,
 )
 from smart_home_energy.agents.tools.washer_tools import AgentTools, TOOL_CONTRACTS
 
 SYSTEM = """你是智慧家庭 Main Agent。使用繁體中文與使用者溝通。每回合只回傳一個 JSON 物件。
 工具動作格式：{"tool":"工具名稱","arguments":{},"summary":"簡短決策摘要"}
-完成格式：{"finish":"給使用者的結果"}。需補問時：{"ask":"具體問題"}。
+完成格式：{"finish":"<給使用者的完整繁體中文結果，例如：已建立洗衣機排程計畫，預計今晚 22:00 開始>"}。需補問時：{"ask":"<給使用者的具體問題，例如：請問希望洗衣機最晚在什麼時間前完成？>"}。
 不用展示私有推理全文。工具結果是事實依據，不能宣稱命令受理就是完成。
 每次先查 get_home_state。資訊不足先補問，不自行推測日期、期限或安靜時段。
 日期輸入與顯示使用 Asia/Taipei，工具日期用含時區 ISO 格式；分鐘用當地午夜後分鐘數。
@@ -68,9 +71,7 @@ async def run_agent(repo: Repository, event, hems: HemsSettings, providers=None,
                 if not isinstance(action, dict):
                     raise ValueError("動作需為 JSON 物件")
                 if set(action) in ({"finish"}, {"ask"}):
-                    message = action.get("finish", action.get("ask"))
-                    if not isinstance(message, str) or not message.strip():
-                        raise ValueError("完成／補問內容不可空白")
+                    message = validate_agent_reply_text(action.get("finish", action.get("ask")))
                     status = "needs_details" if "ask" in action else "completed"
                     repo.log_tool(run_id, {"provider": provider_name, "action": action})
                     break

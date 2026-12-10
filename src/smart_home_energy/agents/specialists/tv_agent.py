@@ -117,14 +117,18 @@ TV_SYSTEM = """你是 TV Agent，專門負責控制客廳智慧電視 tv-1。使
 工具呼叫格式：
 {"tool":"control_tv","arguments":{"device_id":"tv-1","power":true,"volume":30,"muted":false,"input":"HDMI2","playback":"playing"},"summary":"簡短摘要"}
 （不需要修改的欄位請設為 null 或省略）
-若僅查詢電視狀態，可直接回傳：{"finish":"目前電視狀態說明"}
-若指令完全無法理解或資訊不足，回傳：{"ask":"具體問題"}
+若僅查詢電視狀態，可直接回傳：{"finish":"<給使用者的狀態回覆，例如：客廳電視目前開啟中，訊號源 HDMI1，音量 30%>"}
+若指令完全無法理解或資訊不足，回傳：{"ask":"<給使用者的具體問題，例如：請問要開啟／關閉電視、調整音量還是切換 HDMI？>"}
 提交命令不代表設備已完成，必須等待設備回報確認狀態。不得控制 tv-1 以外的任何設備，不得回傳 Markdown 或 JSON 以外的文字。"""
 
 
 async def tv_session(repo, event, budget, parent_id, root_id, progress=None):
     """Run TV Agent using the configured LLM provider with deterministic fallback when no model is configured."""
-    from smart_home_energy.agents.runtime import ProviderConfigurationError, ProviderUnavailable
+    from smart_home_energy.agents.runtime import (
+        ProviderConfigurationError,
+        ProviderUnavailable,
+        validate_agent_reply_text,
+    )
     from smart_home_energy.agents.mcp.server import MCPToolExecutionError, SmartHomeMCPServer
     from smart_home_energy.storage.repository import AgentRun
 
@@ -187,9 +191,7 @@ async def tv_session(repo, event, budget, parent_id, root_id, progress=None):
                     if not isinstance(action, dict):
                         raise ValueError("回覆須為 JSON 物件")
                     if set(action) in ({"ask"}, {"finish"}):
-                        text_out = action.get("ask", action.get("finish"))
-                        if not isinstance(text_out, str) or not text_out.strip():
-                            raise ValueError("結果不可為空白")
+                        text_out = validate_agent_reply_text(action.get("ask", action.get("finish")))
                         status = "needs_details" if "ask" in action else "completed"
                         message = text_out
                         break
