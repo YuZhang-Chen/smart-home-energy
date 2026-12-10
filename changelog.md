@@ -2,6 +2,32 @@
 
 記錄各版本的重要變更，最新版本放最上方。格式參考 [Sample CHANGELOG](https://gist.github.com/juampynr/4c18214a8eb554084e21d6e288a18a2c)，使用版本號、日期及 Added／Changed／Fixed 分類；版本 commit 以對應的 `v{版本號}:` 開頭。既有未編版紀錄保留原標題。
 
+## [v1.8.0] - 2026-12-10
+
+新增電風扇（`fan-1`）與掃地機器人（`robot-vacuum-1`）兩項虛擬設備與完整多代理／控制器／全屋計費整合，將系統擴充至 7 台設備，並補齊聊天室回執卡、自然語言指令防呆與 Agent 預算上限設定。
+
+### Added
+
+- 新增電風扇（`fan-1`）與掃地機器人（`robot-vacuum-1`）的專屬子代理（`fan_agent.py`、`robot_vacuum_agent.py`）、常駐控制器（`fan_controller.py`、`robot_vacuum_controller.py`）、虛擬設備服務（`devices/fan/`、`devices/robot_vacuum/`）及 3D 客廳／控制面板，由 `scripts/start.ps1` 統一啟動並透過 MQTT（`WasherTransport`）通訊（PR #4）。
+- 新增 `core/energy.py`，將全部 7 台設備納入 `device_energy` 全屋用電計量與台電增量費用估算，維持 `/api/energy` 契約不變（PR #4）。
+- AG-UI 與聊天室新增電風扇與掃地機器人回執卡（`FanActionCard`、`RobotVacuumActionCard`，與既有動作卡共用 `useRequestStatus`）（PR #7）。
+- 新增 `tests/test_fan.py`、`tests/test_robot_vacuum.py`、`tests/test_nl_control_feedback.py` 與前端動作卡測試，並更新 MCP 與能源測試預期（PR #4、#7）。
+
+### Changed
+
+- 掃地機器人改採常駐 Controller 請求佇列架構，並由後端計時處理返回充電座流程（PR #4）。
+- 開放調整 Agent 共用時間預算上限（`AGENT_MAX_SECONDS` 最高 300 秒、`AGENT_REQUEST_SECONDS` 最高 120 秒），同步更新 `.env.example` 與文件說明（PR #5）。
+- 單一設備子代理改為接收已設定的 LLM Provider（PR #7）。
+
+### Fixed
+
+- 強化設備新鮮度狀態判定、SQLite 資料庫隔離檢查、fallback 錯誤處理與 `scripts/start.ps1` 啟動流程，並修復電風扇於自然風模式切換風速時的確認逾時（PR #4）。
+- 恢復 `scripts/start.ps1` 的 UTF-8 BOM 編碼，修正 Windows PowerShell 5.1 執行異常（PR #6）。
+- 修正電風扇與掃地機器人解析器以正確處理查詢、否定與互相衝突的指令（PR #7）。
+- 冷氣目標溫度超出允許範圍時明確拒絕，並拒絕照抄 Prompt 佔位字的 Agent 回覆（PR #7）。
+
+---
+
 ## [v1.7.2] - 2026-12-04
 
 將智慧燈泡（`bulb-1`）、智慧電視（`tv-1`）與智慧窗簾（`curtain-1`）納入耗電計算：由虛擬設備自行回報功率與累計用電，HEMS 以每小時桶記錄非任務用電，並併入用電紀錄頁、設備卡片與家庭費用估算。對應 commit：`v1.7.2: add device-reported power and energy for bulb, TV and curtain`。
