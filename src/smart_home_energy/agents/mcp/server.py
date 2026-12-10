@@ -81,6 +81,18 @@ _RESOURCE_SPECS: tuple[dict[str, str], ...] = (
         "description": "客廳智慧窗簾 (curtain-1) 位置與每日自動排程清單",
         "mimeType": "application/json",
     },
+    {
+        "uri": "device://fan-1/context",
+        "name": "fan_context",
+        "description": "客廳智慧電風扇 (fan-1) 目前狀態、1~5 檔風速範圍、擺頭與運轉模式",
+        "mimeType": "application/json",
+    },
+    {
+        "uri": "device://robot-vacuum-1/context",
+        "name": "robot_vacuum_context",
+        "description": "客廳掃地機器人 (robot-vacuum-1) 目前電量、進度、吸力模式與清掃狀態",
+        "mimeType": "application/json",
+    },
 )
 
 
@@ -106,7 +118,7 @@ def _build_role_tools() -> dict[str, list[types.Tool]]:
         "Main Agent": [
             _tool_def(
                 "get_home_state",
-                "取得全屋 5 台設備即時狀態、邏輯時鐘、未完成任務與常用偏好",
+                "取得全屋 7 台設備即時狀態、邏輯時鐘、未完成任務與常用偏好",
             ),
             _tool_def(
                 "get_agent_roles",
@@ -114,18 +126,18 @@ def _build_role_tools() -> dict[str, list[types.Tool]]:
             ),
             _tool_def(
                 "delegate_tasks",
-                "依設備範圍批次委派 1 至 5 台設備需求給對應 Device Agent",
+                "依設備範圍批次委派 1 至 7 台設備需求給對應 Device Agent",
                 {
                     "requests": {
                         "type": "array",
                         "minItems": 1,
-                        "maxItems": 5,
+                        "maxItems": 7,
                         "items": {
                             "type": "object",
                             "properties": {
                                 "device_id": {
                                     "type": "string",
-                                    "enum": ["washer-1", "ac-1", "bulb-1", "tv-1", "curtain-1"],
+                                    "enum": ["washer-1", "ac-1", "bulb-1", "tv-1", "curtain-1", "fan-1", "robot-vacuum-1"],
                                 },
                                 "text": {"type": "string"},
                                 "task_id": {"type": "string"},
@@ -299,6 +311,33 @@ def _build_role_tools() -> dict[str, list[types.Tool]]:
                 },
             ),
         ],
+        "Fan Agent": [
+            _tool_def("get_fan_context", "讀取客廳智慧電風扇 (fan-1) 目前狀態、檔位範圍與支援模式"),
+            _tool_def(
+                "control_fan",
+                "控制客廳智慧電風扇 (fan-1) 電源、1~5 檔風速、左右擺頭、運轉模式或定時關機",
+                {
+                    "device_id": {"type": "string", "enum": ["fan-1"]},
+                    "power": {"type": ["boolean", "null"]},
+                    "speed": {"type": ["integer", "null"], "minimum": 1, "maximum": 5},
+                    "oscillate": {"type": ["boolean", "null"]},
+                    "mode": {"type": ["string", "null"], "enum": ["normal", "natural", "sleep", None]},
+                    "timer_minutes": {"type": ["integer", "null"], "minimum": 0, "maximum": 480},
+                },
+            ),
+        ],
+        "Robot Vacuum Agent": [
+            _tool_def("get_robot_vacuum_context", "讀取客廳掃地機器人 (robot-vacuum-1) 目前電量、進度、模式與清掃狀態"),
+            _tool_def(
+                "control_robot_vacuum",
+                "控制客廳掃地機器人 (robot-vacuum-1) 開始清掃、暫停、返回充電座或切換吸力模式",
+                {
+                    "device_id": {"type": "string", "enum": ["robot-vacuum-1"]},
+                    "action": {"type": ["string", "null"], "enum": ["start", "pause", "dock", None]},
+                    "mode": {"type": ["string", "null"], "enum": ["quiet", "standard", "strong", None]},
+                },
+            ),
+        ],
         "Controller": [],
     }
 
@@ -383,7 +422,7 @@ class SmartHomeMCPServer:
 
     def build_home_state(self) -> dict[str, Any]:
         active = self.repo.active_tasks()
-        devices = {device: self.repo.device(device) for device in ("washer-1", "ac-1", "bulb-1", "tv-1", "curtain-1")}
+        devices = {device: self.repo.device(device) for device in ("washer-1", "ac-1", "bulb-1", "tv-1", "curtain-1", "fan-1", "robot-vacuum-1")}
         for device in ("washer-1", "ac-1"):
             state = devices.get(device)
             if state and not any(task.device_id == device for task in active):
@@ -438,6 +477,14 @@ class SmartHomeMCPServer:
             from smart_home_energy.agents.specialists.curtain_agent import CurtainTools
 
             return CurtainTools(self.repo, root_id or "mcp", original_text or "").get_curtain_context()
+        if device_id == "fan-1":
+            from smart_home_energy.agents.specialists.fan_agent import FanTools
+
+            return FanTools(self.repo, root_id or "mcp", original_text or "").get_fan_context()
+        if device_id == "robot-vacuum-1":
+            from smart_home_energy.agents.specialists.robot_vacuum_agent import RobotVacuumTools
+
+            return RobotVacuumTools(self.repo, root_id or "mcp", original_text or "").get_robot_vacuum_context()
         raise MCPResourceNotFoundError(f"找不到設備資源：{device_id}")
 
     def read_resource_for_role(
@@ -591,6 +638,16 @@ class SmartHomeMCPServer:
             from smart_home_energy.agents.specialists.curtain_agent import CurtainTools
 
             return CurtainTools(self.repo, root_id or "mcp", original_text or "").call(name, arguments)
+
+        if role == "Fan Agent":
+            from smart_home_energy.agents.specialists.fan_agent import FanTools
+
+            return FanTools(self.repo, root_id or "mcp", original_text or "").call(name, arguments)
+
+        if role == "Robot Vacuum Agent":
+            from smart_home_energy.agents.specialists.robot_vacuum_agent import RobotVacuumTools
+
+            return RobotVacuumTools(self.repo, root_id or "mcp", original_text or "").call(name, arguments)
 
         raise ValueError(f"角色 {role} 沒有可執行的工具")
 

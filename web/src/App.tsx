@@ -2,6 +2,7 @@ import { lazy, memo, Suspense, useCallback, useEffect, useMemo, useRef, useState
 import {
   ArrowUpRight,
   Armchair,
+  Bot,
   ChevronRight,
   CircleHelp,
   Lightbulb,
@@ -60,9 +61,9 @@ const icons = {
   "tv-1": Tv,
   "curtain-1": Blinds,
   "fan-1": Fan,
+  "robot-vacuum-1": Bot,
 };
 
-// Keep the chat shell isolated from the room's frequent device-state updates.
 const MemoizedCopilotSidebar = memo(CopilotSidebar);
 
 const COPILOT_LABELS = {
@@ -84,6 +85,8 @@ export default function App() {
         { title: "調整燈光", message: "把客廳燈調到 40% 暖光" },
         { title: "打開電視", message: "幫我打開電視並切換到 HDMI 2" },
         { title: "拉開窗簾", message: "把客廳窗簾打開一半" },
+        { title: "開電風扇", message: "幫我打開電風扇並調到 3 檔開啟擺頭" },
+        { title: "掃地機器人", message: "幫我用強力模式啟動掃地機器人清掃" },
       ],
     }),
     [],
@@ -105,8 +108,6 @@ export default function App() {
     anchorTime: performance.now(),
     playing: false,
   }));
-  // useHome already advances the displayed clock when its polling cycle completes.
-  // A second root-level 1s timer forced the entire 3D room and page tree to render again.
   const minute = displayedMinute(dayNight);
   const lighting = calculateDayNight(minute);
   const { home, error, refresh, realNow } = useHome();
@@ -120,9 +121,6 @@ export default function App() {
     }
   }, [home?.devices["tv-1"]?.state?.power]);
 
-  // The home snapshot is polled periodically. Do not re-register Copilot render
-  // tools every time that snapshot changes: the chat UI can otherwise rebuild
-  // its message renderer while the conversation is open.
   const renderContext = useRef<{
     home: Home | null;
     submit: (kind: string, payload: Record<string, unknown>) => void;
@@ -203,7 +201,7 @@ export default function App() {
   const lightMired = bulb?.state?.mired ?? 370;
   const device = devices.find((d) => d.id === selected)!;
   const connectedCount = home
-    ? (["ac-1", "washer-1", "bulb-1"] as const).filter((id) =>
+    ? (["ac-1", "washer-1", "bulb-1", "tv-1", "curtain-1", "fan-1", "robot-vacuum-1"] as const).filter((id) =>
         isFresh(home.devices[id], realNow),
       ).length
     : 0;
@@ -233,6 +231,23 @@ export default function App() {
       const volText = tv.muted ? "靜音" : `${tv.volume}%`;
       const playText = tv.playback === "playing" ? " · 播放中" : tv.playback === "paused" ? " · 已暫停" : "";
       return `運作中 · ${tv.input} · ${volText}${playText}`;
+    }
+    if (item.id === "fan-1") {
+      const fanSnapshot = home?.devices["fan-1"];
+      const fan = fanSnapshot?.state;
+      if (!fan) return "等待連線";
+      if (!isFresh(fanSnapshot, realNow)) return "回報過期";
+      if (!fan.power) return "待機中";
+      const oscText = fan.oscillate ? " · 擺頭" : "";
+      return `運轉中 · ${fan.speed} 檔${oscText}`;
+    }
+    if (item.id === "robot-vacuum-1") {
+      const rvSnapshot = home?.devices["robot-vacuum-1"];
+      const rv = rvSnapshot?.state;
+      if (!rv) return "等待連線";
+      if (!isFresh(rvSnapshot, realNow)) return "回報過期";
+      const map: Record<string, string> = { docked: "已停靠", charging: "充電中", cleaning: "清掃中", paused: "已暫停", returning: "回充中" };
+      return `${map[rv.status] ?? rv.status} · 電量 ${Math.round(rv.battery)}%`;
     }
     if (item.id !== "ac-1" && item.id !== "washer-1") return "資訊展示";
     const snapshot = home?.devices[item.id];
@@ -287,7 +302,7 @@ export default function App() {
           <div className="room-summary">
             <span>YOUR LIVING ROOM</span>
             <p>
-              <b>06</b> 場景設備 <i /> <b>03</b> 控制設備
+              <b>07</b> 場景設備 <i /> <b>07</b> 控制設備
             </p>
           </div>
         </section>
@@ -404,9 +419,9 @@ export default function App() {
               <div className="list-heading">
                 <h2>
                   <SlidersHorizontal size={16} />
-                  客廳設備 <span>6</span>
+                  客廳設備 <span>7</span>
                 </h2>
-                <span>{connectedCount} / 3 台服務回報中</span>
+                <span>{connectedCount} / 7 台服務回報中</span>
               </div>
               <div className="device-list">
                 {devices.map((item) => {

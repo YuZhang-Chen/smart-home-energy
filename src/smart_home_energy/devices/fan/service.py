@@ -1,0 +1,275 @@
+"""Persistent virtual smart fan; its reported state is the source of truth."""
+
+from dataclasses import replace
+from datetime import datetime, timedelta
+import logging
+import math
+import os
+import time
+from uuid import uuid4
+
+from smart_home_energy.core.config import HemsSettings, Settings
+from smart_home_energy.core.domain import decode, encode, utcnow
+from smart_home_energy.core.service_lock import service_lock
+from smart_home_energy.devices.fan.domain import (
+    FAN_ID,
+    FanCommand,
+    FanResult,
+    FanState,
+    calculate_fan_watts,
+)
+from smart_home_energy.devices.washer.service import WasherTransport
+from smart_home_energy.storage.repository import Repository
+
+
+class VirtualFan:
+    def __init__(self, repo: Repository, real: datetime | None = None):
+        self.repo = repo
+        real = real or utcnow()
+        previous = repo.meta("fan_state")
+        if previous:
+            state = decode(FanState, previous)
+            watts = calculate_fan_watts(state.power, state.speed, state.oscillate)
+            self.state = replace(
+                state,
+                boot_id=uuid4().hex,
+                sequence=0,
+                observed_at=real,
+                power_watts=watts,
+            )
+        else:
+            self.state = FanState(uuid4().hex, 0, real)
+        with repo.transaction():
+            repo.set_meta("fan_state", self.state)
+
+    def tick(self, real: datetime | None = None) -> FanState:
+        real = real or utcnow()
+        with self.repo.transaction():
+            seq = self.state.sequence + 1
+            state = replace(self.state, sequence=seq, observed_at=real)
+
+            if state.power and state.timer_ends_at is not None:
+                remaining_sec = (state.timer_ends_at - real).total_seconds()
+                if remaining_sec <= 0:
+                    state = replace(
+                        state,
+                        power=False,
+                        timer_minutes=0,
+                        timer_ends_at=None,
+                        power_watts=0.0,
+                        state_version=state.state_version + 1,
+                    )
+                else:
+                    rem_min = max(1, math.ceil(remaining_sec / 60))
+                    state = replace(state, timer_minutes=rem_min)
+
+            if state.power and state.mode == "natural":
+                breeze_cycle = [1, 2, 3, 2]
+                dynamic_speed = breeze_cycle[(seq // 4) % len(breeze_cycle)]
+                state = replace(
+                    state,
+                    speed=dynamic_speed,
+                    power_watts=calculate_fan_watts(True, dynamic_speed, state.oscillate),
+                )
+            else:
+                state = replace(
+                    state,
+                    power_watts=calculate_fan_watts(state.power, state.speed, state.oscillate),
+                )
+
+            self.state = state
+            self.repo.set_meta("fan_state", state)
+            return state
+
+    def handle(self, command: FanCommand, real: datetime | None = None) -> FanResult:
+        real = real or utcnow()
+        with self.repo.transaction():
+            previous = self.repo.meta("fan_command:" + command.command_id)
+            if previous:
+                if previous["command"] == encode(command):
+                    return decode(FanResult, previous["result"])
+                return FanResult(
+                    command.command_id,
+                    command.action_id,
+                    False,
+                    "命令識別碼已用於其他內容",
+                    self.state.boot_id,
+                    self.state.state_version,
+                )
+
+            self.tick(real)
+            try:
+                if command.expires_at <= real or command.expected_boot != self.state.boot_id:
+                    raise ValueError("命令過期或設備已重新啟動")
+
+                if command.action == "set":
+                    if (
+                        command.expected_state_version != self.state.state_version
+                        or command.generation < self.state.generation
+                    ):
+                        raise ValueError("電風扇設定已更新，舊命令不可覆蓋")
+
+                    target_speed = command.speed if command.speed is not None else self.state.speed
+                    target_oscillate = (
+                        command.oscillate if command.oscillate is not None else self.state.oscillate
+                    )
+                    target_mode = command.mode if command.mode is not None else self.state.mode
+
+                    auto_turn_on = any(
+                        v is not None for v in (command.speed, command.oscillate, command.mode)
+                    )
+                    target_power = (
+                        command.power
+                        if command.power is not None
+                        else (True if auto_turn_on else self.state.power)
+                    )
+
+                    if command.mode == "sleep" and command.speed is None:
+                        target_speed = 1
+
+                    target_timer_min = self.state.timer_minutes
+                    target_timer_end = self.state.timer_ends_at
+                    if not target_power:
+                        target_timer_min = 0
+                        target_timer_end = None
+                    elif command.timer_minutes is not None:
+                        target_timer_min = command.timer_minutes
+                        target_timer_end = (
+                            real + timedelta(minutes=command.timer_minutes)
+                            if command.timer_minutes > 0
+                            else None
+                        )
+
+                    watts = calculate_fan_watts(target_power, target_speed, target_oscillate)
+                    self.state = replace(
+                        self.state,
+                        power=target_power,
+                        speed=target_speed,
+                        oscillate=target_oscillate,
+                        mode=target_mode,
+                        timer_minutes=target_timer_min,
+                        timer_ends_at=target_timer_end,
+                        power_watts=watts,
+                        state_version=self.state.state_version + 1,
+                        generation=command.generation,
+                        last_command_id=command.command_id,
+                        action_id=command.action_id,
+                        fault=None,
+                    )
+                    self.repo.set_meta("fan_state", self.state)
+
+                result = FanResult(
+                    command.command_id,
+                    command.action_id,
+                    True,
+                    "已受理；請以狀態確認",
+                    self.state.boot_id,
+                    self.state.state_version,
+                )
+            except ValueError as error:
+                result = FanResult(
+                    command.command_id,
+                    command.action_id,
+                    False,
+                    str(error),
+                    self.state.boot_id,
+                    self.state.state_version,
+                )
+
+            self.repo.set_meta(
+                "fan_command:" + command.command_id,
+                {"command": encode(command), "result": encode(result)},
+            )
+            return result
+
+
+def main():
+    logging.basicConfig(level=logging.INFO)
+    settings, hems = Settings.from_env(), HemsSettings.from_env()
+    path = os.getenv("HEMS_FAN_DB", str(hems.device_database) + ".fan")
+    if os.path.abspath(path) in {
+        hems.database,
+        hems.device_database,
+        os.getenv("HEMS_BULB_DB", str(hems.device_database) + ".bulb"),
+        os.getenv("HEMS_AC_DB", str(hems.device_database) + ".ac"),
+    }:
+        raise ValueError("電風扇、燈泡、冷氣、洗衣與控制資料庫須分開")
+    with service_lock(path + ".lock"):
+        fan = VirtualFan(Repository(path))
+        transport = WasherTransport(settings, hems.mqtt_root, "device", FAN_ID)
+        transport.start()
+        try:
+            while True:
+                for _, command in transport.drain():
+                    transport.publish("result", fan.handle(command))
+                transport.publish("state", fan.tick())
+                time.sleep(1)
+        except KeyboardInterrupt:
+            pass
+        finally:
+            transport.stop()
+
+def is_fresh_in_repo(repo: Repository, real: datetime) -> tuple[dict | None, bool]:
+    state = repo.device(FAN_ID)
+    if not state or not state.get("observed_at"):
+        return state, False
+    try:
+        age = (real - datetime.fromisoformat(state["observed_at"])).total_seconds()
+        return state, -2 <= age <= 10
+    except (TypeError, ValueError):
+        return state, False
+
+
+def parse_fan_command(text: str, current: dict | None = None) -> dict:
+    import re
+    clean = text.strip()
+    if any(k in clean for k in ("狀態", "幾檔", "開著嗎", "有開嗎", "多少瓦", "功耗")):
+        return {"query_only": True}
+
+    result: dict = {}
+
+    if any(k in clean for k in ("關電風扇", "關閉電風扇", "關風扇", "關閉風扇", "把電風扇關", "把風扇關", "關掉電風扇", "關掉風扇")):
+        result["power"] = False
+        return result
+    if any(k in clean for k in ("開電風扇", "打開電風扇", "開風扇", "打開風扇", "開啟電風扇", "開啟風扇")):
+        result["power"] = True
+
+    if any(k in clean for k in ("停止擺頭", "取消擺頭", "不要擺頭", "關掉擺頭", "關閉擺頭", "不要轉", "停止旋轉", "固定方向")):
+        result["oscillate"] = False
+    elif any(k in clean for k in ("擺頭", "左右轉", "旋轉", "搖頭", "轉動")):
+        result["oscillate"] = True
+
+    zh_num = {"一": 1, "二": 2, "兩": 2, "三": 3, "四": 4, "五": 5}
+    m = re.search(r"([1-5一二兩三四五])\s*(?:檔|段|速)", clean)
+    if m:
+        raw = m.group(1)
+        result["speed"] = int(raw) if raw.isdigit() else zh_num[raw]
+    elif any(k in clean for k in ("最大風", "最強風", "開最強", "風大一點", "調大")):
+        cur_speed = (current or {}).get("speed", 2)
+        result["speed"] = 5 if "最" in clean else min(5, cur_speed + 1)
+    elif any(k in clean for k in ("最小風", "最弱風", "開最弱", "風小一點", "調小")):
+        cur_speed = (current or {}).get("speed", 2)
+        result["speed"] = 1 if "最" in clean else max(1, cur_speed - 1)
+
+    if "自然風" in clean:
+        result["mode"] = "natural"
+    elif "睡眠" in clean or "睡覺" in clean:
+        result["mode"] = "sleep"
+    elif "正常風" in clean or "一般風" in clean:
+        result["mode"] = "normal"
+
+    m_hr = re.search(r"定時\s*(\d+)\s*(?:小時|個小時)", clean)
+    m_min = re.search(r"定時\s*(\d+)\s*(?:分|分鐘)", clean)
+    if m_hr:
+        result["timer_minutes"] = min(480, int(m_hr.group(1)) * 60)
+    elif m_min:
+        result["timer_minutes"] = min(480, int(m_min.group(1)))
+    elif "取消定時" in clean:
+        result["timer_minutes"] = 0
+
+    if not result:
+        result["power"] = True
+    return result
+
+if __name__ == "__main__":
+    main()

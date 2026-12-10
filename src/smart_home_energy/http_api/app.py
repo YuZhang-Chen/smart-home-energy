@@ -33,7 +33,7 @@ def create_app(repo: Repository | None = None, hems: HemsSettings | None = None,
         with repo.transaction():
             clock, real = repo.clock(), utcnow()
             devices = {}
-            for identifier in ("ac-1", "washer-1", "bulb-1", "curtain-1", "tv-1"):
+            for identifier in ("ac-1", "washer-1", "bulb-1", "curtain-1", "tv-1", "fan-1", "robot-vacuum-1"):
                 state = repo.device(identifier)
                 fresh = False
                 if state and state.get("observed_at"):
@@ -161,10 +161,8 @@ def create_app(repo: Repository | None = None, hems: HemsSettings | None = None,
 
     @app.get("/api/energy")
     def energy():
-        from smart_home_energy.core.tariffs import household_estimate
-        with repo.transaction() as db:
-            samples = [{"device_id": row[0], **json.loads(row[1])} for row in db.execute("SELECT device_id,data FROM samples ORDER BY id DESC LIMIT 900")]
-        return {"incremental_cost": household_estimate(repo, hems.tariff()), "tasks": repo.recent_tasks(), "samples": list(reversed(samples))}
+        from smart_home_energy.core.energy import build_energy_overview
+        return build_energy_overview(repo, hems)
 
     @app.get("/api/lighting")
     def lighting():
@@ -251,6 +249,9 @@ def create_app(repo: Repository | None = None, hems: HemsSettings | None = None,
         elif row["kind"] in {"curtain_position", "curtain_stop", "curtain_scene"}:
             result["action"] = repo.device_action(request_id)
             result["target"] = {key: payload[key] for key in ("position", "scene", "duration_seconds") if payload.get(key) is not None}
+        elif row["kind"] == "set_fan":
+            result["action"] = repo.device_action(request_id)
+            result["target"] = {key: payload[key] for key in ("power", "speed", "oscillate", "mode", "timer_minutes") if payload.get(key) is not None}
         return result
 
     @app.post("/api/asr/transcribe")
@@ -277,8 +278,10 @@ def create_app(repo: Repository | None = None, hems: HemsSettings | None = None,
 
     from smart_home_energy.devices.curtain.service import create_curtain_router
     from smart_home_energy.devices.tv.service import create_tv_router
+    from smart_home_energy.devices.robot_vacuum.service import create_robot_vacuum_router
     app.include_router(create_curtain_router(repo))
     app.include_router(create_tv_router(repo))
+    app.include_router(create_robot_vacuum_router(repo, hems))
     app.include_router(create_mcp_router(repo, hems, mcp_server))
 
     @app.get("/api/{unknown:path}", include_in_schema=False)

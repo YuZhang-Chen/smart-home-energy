@@ -1708,3 +1708,511 @@ footer i {
 footer {
   color: #717966;
 }
+
+/* =========================================
+   Robot Vacuum Control Panel
+   ========================================= */
+
+.robot-vacuum-control {
+  display: flex;
+  flex-direction: column;
+  gap: 17px;
+  width: 100%;
+  margin-top: 18px;
+  color: var(--text-primary, #26352e);
+}
+
+/* Connection status */
+
+.rv-status {
+  display: flex;
+  align-items: center;
+  gap: 11px;
+  padding: 13px 15px;
+  border: 1px solid #dce8df;
+  border-radius: 12px;
+  background: #f4f8f4;
+}
+
+.rv-status.is-waiting {
+  border-color: #e7dfc8;
+  background: #faf8f1;
+}
+
+.rv-status-dot {
+  width: 9px;
+  height: 9px;
+  flex-shrink: 0;
+  border-radius: 50%;
+  background: #3eaa75;
+}
+
+.rv-status.is-waiting .rv-status-dot {
+  background: #c49a42;
+}
+
+.rv-status-info {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  flex: 1;
+  min-width: 0;
+}
+
+.rv-status-info strong {
+  font-size: 13px;
+  font-weight: 650;
+}
+
+.rv-status-info span {
+  color: #77847b;
+  font-size: 11px;
+}
+
+.rv-status-tag {
+  color: #438763;
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.8px;
+}
+
+.rv-status.is-waiting .rv-status-tag {
+  color: #a18448;
+}
+
+/* Section headings */
+
+.rv-section-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 2px;
+}
+
+.rv-section-heading > span:first-child {
+  font-size: 13px;
+  font-weight: 700;
+  color: #35453c;
+}
+
+.rv-section-heading > span:last-child {
+  color: #9aa69d;
+  font-size: 9px;
+  font-weight: 650;
+  letter-spacing: 1px;
+}
+
+/* Metric cards */
+
+.rv-metrics {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.rv-metric-card {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 125px;
+  padding: 13px;
+  border: 1px solid #e5eae6;
+  border-radius: 13px;
+  background: #ffffff;
+  gap: 9px;
+}
+
+.rv-metric-heading {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: #69766e;
+  font-size: 11px;
+  font-weight: 550;
+}
+
+.rv-metric-icon {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 30px;
+  height: 30px;
+  border-radius: 9px;
+  flex-shrink: 0;
+}
+
+.rv-metric-icon.battery {
+  color: #378b68;
+  background: #eaf5ed;
+}
+
+.rv-metric-icon.progress {
+  color: #528b9b;
+  background: #eaf3f6;
+}
+
+.rv-metric-icon.area {
+  color: #927c51;
+  background: #f5f0e5;
+}
+
+.rv-metric-icon.power {
+  color: #b18a45;
+  background: #faf2df;
+}
+
+.rv-metric-value {
+  display: flex;
+  align-items: baseline;
+  gap: 4px;
+  color: #283a30;
+  font-size: 27px;
+  font-weight: 700;
+  line-height: 1.1;
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+
+.rv-metric-value small {
+  color: #87938a;
+  font-size: 11px;
+  font-weight: 500;
+}
+
+.rv-metric-caption {
+  color: #9aa49c;
+  font-size: 10px;
+}
+
+/* Progress bars */
+
+.rv-progress-track {
+  width: 100%;
+  height: 5px;
+  overflow: hidden;
+  border-radius: 10px;
+  background: #edf0ed;
+}
+
+.rv-progress-fill {
+  height: 100%;
+  border-radius: 10px;
+  transition: width 0.4s ease;
+}
+
+.battery-fill {
+  background: #62a77e;
+}
+
+.cleaning-fill {
+  background: #73a5b0;
+}
+
+/* Mode selection */
+
+.rv-control-section {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.rv-mode-select {
+  width: 100%;
+  min-height: 43px;
+  padding: 0 12px;
+  border: 1px solid #dfe6e0;
+  border-radius: 10px;
+  outline: none;
+  background: #ffffff;
+  color: #35453c;
+  font-size: 13px;
+  cursor: pointer;
+}
+
+.rv-mode-select:focus {
+  border-color: #78a98b;
+}
+
+.rv-mode-select:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+}
+
+.rv-mode-description {
+  color: #929d95;
+  font-size: 11px;
+}
+
+/* Action buttons */
+
+.rv-actions {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 9px;
+}
+
+.rv-button {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  min-width: 0;
+  min-height: 45px;
+  padding: 10px 8px;
+  border: 1px solid transparent;
+  border-radius: 10px;
+  font-size: 12px;
+  font-weight: 650;
+  cursor: pointer;
+  transition:
+    background 0.2s ease,
+    border-color 0.2s ease,
+    transform 0.2s ease;
+}
+
+.rv-button:not(:disabled):active {
+  transform: scale(0.98);
+}
+
+.rv-button:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.rv-primary {
+  background: #527e65;
+  color: #ffffff;
+}
+
+.rv-primary:not(:disabled):hover {
+  background: #416b54;
+}
+
+.rv-secondary {
+  border-color: #dfe6e0;
+  background: #f7f9f7;
+  color: #506258;
+}
+
+.rv-secondary:not(:disabled):hover {
+  background: #edf3ee;
+}
+
+/* Warning and messages */
+
+.rv-warning {
+  margin: 0;
+  padding: 9px 11px;
+  border-radius: 8px;
+  background: #fbf4e6;
+  color: #9b7737;
+  font-size: 11px;
+  line-height: 1.5;
+}
+
+.rv-message {
+  padding: 11px 12px;
+  border: 1px solid #dce8df;
+  border-radius: 9px;
+  background: #f4f8f4;
+  color: #55745e;
+  font-size: 11px;
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+}
+
+/* Footer */
+
+.rv-footer {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding-top: 12px;
+  border-top: 1px solid #edf0ed;
+  color: #929d95;
+  font-size: 10px;
+  line-height: 1.6;
+}
+
+.rv-footer svg {
+  flex-shrink: 0;
+  margin-top: 1px;
+}
+
+/* Small screens */
+
+@media (max-width: 380px) {
+  .rv-metrics {
+    gap: 7px;
+  }
+
+  .rv-metric-card {
+    padding: 10px;
+    min-height: 115px;
+  }
+
+  .rv-metric-value {
+    font-size: 23px;
+  }
+
+  .rv-button {
+    font-size: 11px;
+  }
+}
+
+/* =========================================
+   Whole-Home 7-Device Energy Dashboard
+   ========================================= */
+.energy-header-row {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.energy-plan-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 6px 12px;
+  border-radius: 999px;
+  border: 1px solid #d6e2ca;
+  background: #edf2e6;
+  color: #4f6642;
+  font-size: 12px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.energy-plan-badge.is-official {
+  border-color: #c5dccf;
+  background: #e7f3ec;
+  color: #2f6b4f;
+}
+
+.energy-kpi-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+  gap: 12px;
+  margin-bottom: 22px;
+}
+
+.energy-kpi strong small {
+  font-size: 14px;
+  font-weight: 500;
+  color: #7c8778;
+}
+
+.energy-device-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(250px, 1fr));
+  gap: 12px;
+  margin-bottom: 24px;
+}
+
+.energy-device-card {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 14px 16px;
+  border: 1px solid #e5e8df;
+  border-radius: 13px;
+  background: #fbfbf7;
+  transition: border-color 0.2s ease, background 0.2s ease;
+}
+
+.energy-device-card.is-active {
+  border-color: #c7d9c9;
+  background: #f6faf6;
+}
+
+.energy-device-top {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.energy-device-top strong {
+  display: block;
+  font-size: 14px;
+  color: #2d3c33;
+}
+
+.energy-device-status {
+  display: block;
+  margin-top: 2px;
+  font-size: 11px;
+  color: #758278;
+}
+
+.energy-source-tag {
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 10px;
+  font-weight: 600;
+  background: #eff2eb;
+  color: #6b7867;
+}
+
+.energy-source-tag.measured {
+  background: #e7f3ec;
+  color: #367355;
+}
+
+.energy-device-metrics {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 8px;
+}
+
+.energy-device-metrics span {
+  display: block;
+  font-size: 10px;
+  color: #849085;
+}
+
+.energy-device-metrics b {
+  display: block;
+  margin-top: 2px;
+  font-size: 13px;
+  color: #2e3d34;
+  font-variant-numeric: tabular-nums;
+}
+
+.energy-share-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 11px;
+  color: #6c796e;
+  font-variant-numeric: tabular-nums;
+}
+
+.energy-share-track {
+  flex: 1;
+  height: 6px;
+  border-radius: 999px;
+  background: #e8ece6;
+  overflow: hidden;
+}
+
+.energy-share-fill {
+  height: 100%;
+  border-radius: 999px;
+  background: #668f75;
+  transition: width 0.35s ease;
+}
+
+.energy-chart-card {
+  margin-bottom: 24px;
+}
+
+.energy-chart-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 6px;
+}
