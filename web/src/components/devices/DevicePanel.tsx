@@ -1,5 +1,7 @@
 import TVControl from "./TVControl";
 import CurtainControl from "./CurtainControl";
+import FanControl from "./FanControl";
+import RobotVacuumControl from "./RobotVacuumControl";
 import { PlanForm, type Submit } from "./PlanForm";
 import { useEffect, useState } from "react";
 import {
@@ -313,7 +315,7 @@ export default function DevicePanel({
       <div className="panel-topline">
         <span className="eyebrow">DEVICE DETAILS</span>
         <span className="panel-number">
-          {live || device.id === "bulb-1" || device.id === "curtain-1" || device.id === "tv-1"
+          {live || device.id === "bulb-1" || device.id === "curtain-1" || device.id === "tv-1" || device.id === "fan-1" || device.id === "robot-vacuum-1"
             ? "已串接虛擬設備"
             : device.source === "local"
               ? "本頁互動"
@@ -552,6 +554,20 @@ export default function DevicePanel({
     initialStatus={home?.devices["curtain-1"]?.state ?? null}
     initialSchedules={home?.devices["curtain-1"]?.schedules}
     submit={submit}
+    busy={busy}
+    onRefresh={onRefresh}
+  />
+) : device.id === "fan-1" ? (
+  <FanControl
+    fanState={home?.devices["fan-1"]?.state ?? null}
+    submit={submit}
+    busy={busy}
+    onRefresh={onRefresh}
+  />
+) : device.id === "robot-vacuum-1" ? (
+  <RobotVacuumControl
+    state={home?.devices["robot-vacuum-1"]?.state ?? null}
+    fresh={home?.devices["robot-vacuum-1"]?.fresh ?? false}
     busy={busy}
     onRefresh={onRefresh}
   />

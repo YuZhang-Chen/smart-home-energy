@@ -632,3 +632,285 @@
     grid-column: auto;
   }
 }
+
+/* === TV & Fan Unified Panel Styles === */
+.tv-control {
+  display: grid;
+  gap: 16px;
+  margin-top: 16px;
+  min-width: 0;
+  color: #52634b;
+}
+
+.tv-status-strip {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 13px;
+  border-radius: 10px;
+  border: 1px solid #e7e9df;
+  background: #f4f4ee;
+  color: #7d8574;
+  font-size: 11px;
+  font-weight: 500;
+}
+
+.tv-status-strip.is-on {
+  border-color: #d6e2ca;
+  background: #edf2e6;
+  color: #557044;
+}
+
+.tv-section,
+.tv-agent {
+  padding: 15px;
+  border: 1px solid #e7e9df;
+  border-radius: 12px;
+  background: #fbfbf7;
+  display: grid;
+  gap: 12px;
+}
+
+.tv-section-title,
+.tv-agent-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.tv-agent-heading > div:nth-child(2) {
+  display: grid;
+  gap: 2px;
+  flex: 1;
+}
+
+.tv-eyebrow {
+  display: block;
+  color: #969d8c;
+  font-size: 8px;
+  letter-spacing: .12em;
+}
+
+.tv-section-title h3,
+.tv-agent-heading strong {
+  margin: 3px 0 0;
+  color: #53664a;
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.tv-agent-heading span:not(.tv-agent-online) {
+  color: #969d8c;
+  font-size: 8px;
+  letter-spacing: .1em;
+}
+
+.tv-badge,
+.tv-current-input,
+.tv-agent-online {
+  display: inline-flex;
+  align-items: center;
+  padding: 4px 9px;
+  border-radius: 20px;
+  background: #f0f0e9;
+  color: #818777;
+  font-size: 10px;
+  font-weight: 500;
+  white-space: nowrap;
+}
+
+.tv-badge.is-on,
+.tv-agent-online {
+  color: #627b50;
+  background: #edf2e6;
+}
+
+.tv-power-button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  width: 100%;
+  padding: 10px 14px;
+  border: 1px solid #d5decb;
+  border-radius: 10px;
+  background: #e9efe2;
+  color: #4f6642;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: all .15s ease;
+}
+
+.tv-power-button:hover:not(:disabled) {
+  background: #dfe8d4;
+}
+
+.tv-power-button.is-on {
+  border-color: #e4cfc8;
+  background: #f6eeea;
+  color: #9a5d4e;
+}
+
+.tv-power-button.is-on:hover:not(:disabled) {
+  background: #efe2dc;
+}
+
+.tv-input-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(74px, 1fr));
+  gap: 8px;
+}
+
+.tv-input-grid button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  padding: 8px 10px;
+  border: 1px solid #e2e5d9;
+  border-radius: 9px;
+  background: #ffffff;
+  color: #5c6b54;
+  font-size: 11px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: all .15s ease;
+}
+
+.tv-input-grid button:hover:not(:disabled) {
+  border-color: #c7d4ba;
+  background: #f4f7ef;
+}
+
+.tv-input-grid button.selected {
+  border-color: #7b9a62;
+  background: #6c8856;
+  color: #ffffff;
+}
+
+.tv-input-grid button:disabled,
+.tv-power-button:disabled {
+  opacity: .5;
+  cursor: not-allowed;
+}
+
+.tv-agent-icon {
+  display: grid;
+  place-items: center;
+  width: 36px;
+  height: 36px;
+  border-radius: 10px;
+  color: #6a8259;
+  background: #e9efe2;
+}
+
+.tv-agent-message {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 10px 12px;
+  border-radius: 9px;
+  background: #f2f4ec;
+  color: #52634b;
+  font-size: 11px;
+  line-height: 1.5;
+}
+
+.tv-agent-message svg {
+  flex: 0 0 auto;
+  margin-top: 2px;
+  color: #6a8259;
+}
+
+.tv-agent-message p,
+.tv-history p,
+.tv-agent-note {
+  margin: 0;
+}
+
+.tv-agent-form {
+  display: flex;
+  gap: 8px;
+}
+
+.tv-agent-form input {
+  flex: 1;
+  min-width: 0;
+  padding: 8px 11px;
+  border: 1px solid #dce0d2;
+  border-radius: 9px;
+  background: #ffffff;
+  color: #343e35;
+  font-size: 11px;
+  outline: none;
+}
+
+.tv-agent-form input:focus {
+  border-color: #7b9a62;
+}
+
+.tv-agent-form button {
+  display: grid;
+  place-items: center;
+  width: 36px;
+  height: 36px;
+  border: none;
+  border-radius: 9px;
+  background: #6c8856;
+  color: #ffffff;
+  cursor: pointer;
+}
+
+.tv-agent-form button:disabled {
+  background: #cfd5c6;
+  cursor: not-allowed;
+}
+
+.tv-quick-commands {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.tv-quick-commands button {
+  padding: 5px 10px;
+  border: 1px solid #dfe3d5;
+  border-radius: 999px;
+  background: #ffffff;
+  color: #5f6f57;
+  font-size: 10px;
+  cursor: pointer;
+}
+
+.tv-quick-commands button:hover:not(:disabled) {
+  background: #edf2e6;
+  border-color: #c2d1b4;
+}
+
+.tv-history {
+  display: grid;
+  gap: 4px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: #f4f5ef;
+  font-size: 10px;
+  color: #77806e;
+}
+
+.tv-agent-note {
+  color: #929888;
+  font-size: 9px;
+  line-height: 1.5;
+}
+
+.tv-footer-note {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  color: #969d8c;
+  font-size: 10px;
+  padding-bottom: 6px;
+}

@@ -27,6 +27,8 @@ from smart_home_energy.agents.specialists.tv_agent import tv_session
 from smart_home_energy.devices.tv.service import get_status as get_tv_status
 from smart_home_energy.agents.specialists.curtain_agent import curtain_session
 from smart_home_energy.devices.curtain.service import get_status as get_curtain_status
+from smart_home_energy.agents.specialists.fan_agent import fan_session
+from smart_home_energy.agents.specialists.robot_vacuum_agent import robot_vacuum_session
 
 
 AC_CONTRACTS = {"get_device_context": {}, "get_task_state": {}, "find_plan": {"constraints": "ACConstraints"},
@@ -63,6 +65,10 @@ async def device_session(repo, event, task, budget, parent_id):
                 action = json.loads(reply)
                 if not isinstance(action, dict):
                     raise ValueError("回覆須為 JSON 物件")
+                if "tool" in action and "arguments" not in action:
+                    action["arguments"] = {}
+                if "tool" in action and "summary" not in action:
+                    action["summary"] = f"執行 {action['tool']}"
                 if set(action) in ({"ask"}, {"finish"}):
                     message = action.get("ask", action.get("finish"))
                     if not isinstance(message, str) or not message.strip():
@@ -98,9 +104,11 @@ async def device_session(repo, event, task, budget, parent_id):
 
 
 _AC_DEVICE_RE = re.compile(r"冷氣|空調|空调|air\s*conditioner|\bac\b", re.I)
-_AC_OTHER_DEVICE_RE = re.compile(r"洗衣機|洗衣|燈泡|照明|燈|電視|电视|窗簾|窗帘|音量|靜音|hdmi|washer|bulb|light|\btv\b|curtain|blinds", re.I)
+_AC_OTHER_DEVICE_RE = re.compile(r"洗衣機|洗衣|燈泡|照明|燈|電視|电视|窗簾|窗帘|電風扇|風扇|风扇|擺頭|搖頭|掃地機器人|掃地機|掃地|回充|充電座|音量|靜音|hdmi|washer|bulb|light|\btv\b|curtain|blinds|\bfan\b|vacuum", re.I)
 _TV_DEVICE_RE = re.compile(r"電視|电视|\btv\b|hdmi|音量|靜音", re.I)
 _CURTAIN_DEVICE_RE = re.compile(r"窗簾|窗帘|curtain|blinds", re.I)
+_FAN_DEVICE_RE = re.compile(r"電風扇|風扇|风扇|擺頭|搖頭|\bfan\b", re.I)
+_ROBOT_VACUUM_DEVICE_RE = re.compile(r"掃地機器人|掃地機|吸塵機器人|掃地|回充|充電座|robot[\s_-]*vacuum|\bvacuum\b", re.I)
 _ENERGY_DEVICE_RE = re.compile(r"冷氣|空調|洗衣機|洗衣|燈泡|照明|燈|air\s*conditioner|\bac\b|washer|bulb|light", re.I)
 _AC_ACTION_RE = re.compile(r"開啟|打開|開冷氣|開機|開到|開成|啟動|設定|設為|設成|調整|調到|調為|調成|運轉|運行|(?<!關)開(?!始)|turn\s*on|set|adjust", re.I)
 _AC_OFF_RE = re.compile(r"關閉|關掉|關冷氣|冷氣關掉|冷氣關閉|停止|關機|turn\s*off", re.I)
@@ -396,7 +404,7 @@ def run_explicit_ac_stop_request(repo, event, parent_id, root_id, monotonic=time
 def is_explicit_tv_only_request(text: str) -> bool:
     if not isinstance(text, str) or not _TV_DEVICE_RE.search(text):
         return False
-    if _ENERGY_DEVICE_RE.search(text) or _CURTAIN_DEVICE_RE.search(text):
+    if _ENERGY_DEVICE_RE.search(text) or _CURTAIN_DEVICE_RE.search(text) or _FAN_DEVICE_RE.search(text) or _ROBOT_VACUUM_DEVICE_RE.search(text):
         return False
     return True
 
@@ -404,7 +412,23 @@ def is_explicit_tv_only_request(text: str) -> bool:
 def is_explicit_curtain_only_request(text: str) -> bool:
     if not isinstance(text, str) or not _CURTAIN_DEVICE_RE.search(text):
         return False
-    if _ENERGY_DEVICE_RE.search(text) or _TV_DEVICE_RE.search(text):
+    if _ENERGY_DEVICE_RE.search(text) or _TV_DEVICE_RE.search(text) or _FAN_DEVICE_RE.search(text) or _ROBOT_VACUUM_DEVICE_RE.search(text):
+        return False
+    return True
+
+
+def is_explicit_fan_only_request(text: str) -> bool:
+    if not isinstance(text, str) or not _FAN_DEVICE_RE.search(text):
+        return False
+    if _ENERGY_DEVICE_RE.search(text) or _TV_DEVICE_RE.search(text) or _CURTAIN_DEVICE_RE.search(text) or _ROBOT_VACUUM_DEVICE_RE.search(text):
+        return False
+    return True
+
+
+def is_explicit_robot_vacuum_only_request(text: str) -> bool:
+    if not isinstance(text, str) or not _ROBOT_VACUUM_DEVICE_RE.search(text):
+        return False
+    if _ENERGY_DEVICE_RE.search(text) or _TV_DEVICE_RE.search(text) or _CURTAIN_DEVICE_RE.search(text) or _FAN_DEVICE_RE.search(text):
         return False
     return True
 
@@ -423,9 +447,6 @@ async def run_household(repo, event, hems, providers=None, monotonic=time.monoto
             results.append(await device_session(repo, event, repo.task(event.task_id), budget, run_id))
             status, message = results[0]["status"], results[0]["message"]
         elif is_explicit_light_only_request(event.payload.get("text", "")):
-            # Clear bulb-only brightness/Kelvin controls go straight to Light Agent.
-            # Relative Kelvin changes are resolved there using the latest device
-            # state, without spending the shared Main Agent model budget.
             report("已辨識燈泡控制需求，正在讀取設備狀態並計算亮度／色溫目標")
             identifier = sha256(f"{root_id}:bulb-1".encode()).hexdigest()
             previous_result = None
@@ -445,6 +466,14 @@ async def run_household(repo, event, hems, providers=None, monotonic=time.monoto
                 with repo.transaction() as db:
                     db.execute("UPDATE delegations SET data=? WHERE id=?",
                                (json.dumps({"request_id": identifier, "result": result}), identifier))
+            results.append(result)
+            status, message = result["status"], result["message"]
+        elif is_explicit_fan_only_request(event.payload.get("text", "")):
+            result = await fan_session(repo, event, budget, run_id, root_id, report)
+            results.append(result)
+            status, message = result["status"], result["message"]
+        elif is_explicit_robot_vacuum_only_request(event.payload.get("text", "")):
+            result = await robot_vacuum_session(repo, event, budget, run_id, root_id, report)
             results.append(result)
             status, message = result["status"], result["message"]
         elif explicit_ac_stop_request(event.payload.get("text", "")):
@@ -469,14 +498,14 @@ async def run_household(repo, event, hems, providers=None, monotonic=time.monoto
                 system = """你是智慧家庭 Main Agent，使用繁體中文，每次只回一個 JSON 物件。
 工具 {"tool":"get_home_state","arguments":{},"summary":"摘要"}。
 可用 get_agent_roles={} 查詢角色權責。
-批次委派 {"tool":"delegate_tasks","arguments":{"requests":[{"device_id":"washer-1、ac-1、bulb-1、tv-1 或 curtain-1","text":"完整原始需求中與該設備相關的條件","task_id":"僅修改冷氣或洗衣現有任務時填入","expected_version":1}]},"summary":"摘要"}。
-同一需求可委派一至五台不同設備，各自失敗；冷氣（ac-1）與洗衣（washer-1）由子 Agent 提出計畫並各自等待核准；照明（bulb-1）由 Light Agent 排入控制佇列並等待回報；電視（tv-1，含開關機、音量、靜音、HDMI1~4、播放/暫停/看電影情境）委派給 TV Agent 執行；窗簾（curtain-1，含開合百分比、遮光/透光/太陽刺眼情境、停止，以及每日定時排程的新增、刪除與啟用/停用）委派給 Curtain Agent 執行。
+批次委派 {"tool":"delegate_tasks","arguments":{"requests":[{"device_id":"washer-1、ac-1、bulb-1、tv-1、curtain-1、fan-1 或 robot-vacuum-1","text":"完整原始需求中與該設備相關的條件","task_id":"僅修改冷氣或洗衣現有任務時填入","expected_version":1}]},"summary":"摘要"}。
+同一需求可委派一至七台不同設備，各自失敗；冷氣（ac-1）與洗衣（washer-1）由子 Agent 提出計畫並各自等待核准；照明（bulb-1）由 Light Agent 排入控制佇列並等待回報；電視（tv-1，含開關機、音量、靜音、HDMI1~4、播放/暫停/看電影情境）委派給 TV Agent 執行；窗簾（curtain-1，含開合百分比、遮光/透光/太陽刺眼情境、停止，以及每日定時排程的新增、刪除與啟用/停用）委派給 Curtain Agent 執行；電風扇（fan-1，含開關機、風速 1~5 檔、擺頭開關、自然風/睡眠風/一般模式）委派給 Fan Agent 執行；掃地機器人（robot-vacuum-1，含開始清掃、暫停、返回充電座、安靜/標準/強力模式）委派給 Robot Vacuum Agent 執行。
 使用者已同意預設：開冷氣27°C、一小時、確認後開始；洗衣24小時內完成、避開23:00–07:00並選較便宜時段。不因未填時間而補問，將完整需求交給子 Agent 套用偏好。
 這些數字是初始偏好，以 get_home_state 的 preferences 為準。委派 text 保留使用者原文及明確條件，不把未說出的初始數字當成使用者指定值。
 若設備已有待補充、待核准或未啟動任務，修改同設備必須傳 task_id 與 expected_version，不新增第二個任務；未提及的設備保持原樣。缺正式費率基準等必要資訊才補問，向使用者說明需要哪個月份、多少度，不要求填JSON。
-task_id 只能取自 get_home_state.tasks 的未完成任務；設備回報可能仍帶有上次已結束的行程，不能當成目前任務。tasks 沒有該設備時（以及 bulb-1、tv-1、curtain-1），委派請省略 task_id 和 expected_version。
+task_id 只能取自 get_home_state.tasks 的未完成任務；設備回報可能仍帶有上次已結束的行程，不能當成目前任務。tasks 沒有該設備時（以及 bulb-1、tv-1、curtain-1、fan-1、robot-vacuum-1），委派請省略 task_id 和 expected_version。
 先 get_home_state 再 delegate_tasks。每個設備最多一個子工作；Main Agent 不直接核准、不直接控制設備、不自行計算費用。
-僅查詢可 {"finish":"結果"}；資訊不足可 {"ask":"問題"}。"""
+僅查詢（如電價、設備狀態）可在取得 get_home_state 後回傳 {"finish":"具體繁體中文回答內容"}（不可只寫「結果」二字）；若同時包含控制與查詢，先委派控制任務。資訊不足可 {"ask":"問題"}。"""
                 mcp = SmartHomeMCPServer(repo, hems)
                 messages = [{"role": "system", "content": system}, {"role": "user", "content": event.payload["text"]}]
                 while True:
@@ -489,10 +518,14 @@ task_id 只能取自 get_home_state.tasks 的未完成任務；設備回報可�
                         action = json.loads(reply)
                         if not isinstance(action, dict):
                             raise ValueError("回覆須為 JSON 物件")
+                        if "tool" in action and "arguments" not in action:
+                            action["arguments"] = {}
+                        if "tool" in action and "summary" not in action:
+                            action["summary"] = f"執行 {action['tool']}"
                         if set(action) in ({"ask"}, {"finish"}):
                             message = action.get("ask", action.get("finish"))
-                            if not isinstance(message, str) or not message.strip():
-                                raise ValueError("結果不可為空白")
+                            if not isinstance(message, str) or not message.strip() or message.strip() == "結果":
+                                raise ValueError("請回傳具體的繁體中文內容")
                             status = "needs_details" if "ask" in action else "completed"
                             break
                         if set(action) != {"tool", "arguments", "summary"} or not isinstance(action["arguments"], dict):
@@ -511,18 +544,18 @@ task_id 只能取自 get_home_state.tasks 的未完成任務；設備回報可�
                             continue
                         elif action["tool"] == "delegate_tasks" and set(action["arguments"]) == {"requests"}:
                             requests = action["arguments"]["requests"]
-                            if not isinstance(requests, list) or not 1 <= len(requests) <= 5 or len({r["device_id"] for r in requests}) != len(requests):
-                                raise ValueError("一次委派一至五台不同設備")
+                            if not isinstance(requests, list) or not 1 <= len(requests) <= 7 or len({r["device_id"] for r in requests}) != len(requests):
+                                raise ValueError("一次委派一至七台不同設備")
                             for item in requests:
-                                if item.get("device_id") not in {"bulb-1", "tv-1", "curtain-1"} and item.get("task_id") and repo.task(item["task_id"]).status in {"completed", "cancelled", "aborted", "resolved"}:
+                                if item.get("device_id") not in {"bulb-1", "tv-1", "curtain-1", "fan-1", "robot-vacuum-1"} and item.get("task_id") and repo.task(item["task_id"]).status in {"completed", "cancelled", "aborted", "resolved"}:
                                     raise ValueError("指定的是已結束任務，請重新讀取 get_home_state；沒有未完成任務的設備須省略 task_id 以建立新計畫")
                             for request in requests:
                                 device = request["device_id"]
-                                if device not in {"washer-1", "ac-1", "bulb-1", "tv-1", "curtain-1"} or not isinstance(request.get("text"), str):
+                                if device not in {"washer-1", "ac-1", "bulb-1", "tv-1", "curtain-1", "fan-1", "robot-vacuum-1"} or not isinstance(request.get("text"), str):
                                     raise ValueError("設備或需求不合法")
                                 identifier = sha256(f"{root_id}:{device}".encode()).hexdigest()
                                 try:
-                                    if device in {"tv-1", "curtain-1"}:
+                                    if device in {"tv-1", "curtain-1", "fan-1", "robot-vacuum-1"}:
                                         request = {key: value for key, value in request.items()
                                                    if key not in {"task_id", "expected_version"}}
                                         with repo.transaction() as db:
@@ -535,7 +568,7 @@ task_id 只能取自 get_home_state.tasks 的未完成任務；設備回報可�
                                                        (identifier, root_id, device, None, json.dumps({"request_id": identifier})))
                                         child_event = replace(event, task_id=None,
                                                               payload={"text": request["text"], "root_id": root_id})
-                                        session_fn = tv_session if device == "tv-1" else curtain_session
+                                        session_fn = {"tv-1": tv_session, "curtain-1": curtain_session, "fan-1": fan_session, "robot-vacuum-1": robot_vacuum_session}[device]
                                         result = await session_fn(repo, child_event, budget, run_id, root_id, report)
                                         results.append(result)
                                         with repo.transaction() as db:
@@ -543,11 +576,6 @@ task_id 只能取自 get_home_state.tasks 的未完成任務；設備回報可�
                                                        (json.dumps({"request_id": identifier, "result": result}), identifier))
                                         continue
                                     if device == "bulb-1":
-                                        # A bulb action is immediate and has no scheduler task.
-                                        # Models sometimes copy task_id/expected_version from the
-                                        # shared home-state response; discard those fields at this
-                                        # boundary instead of turning an otherwise valid light
-                                        # request into a user-visible delegation error.
                                         request = {key: value for key, value in request.items()
                                                    if key not in {"task_id", "expected_version"}}
                                         with repo.transaction() as db:

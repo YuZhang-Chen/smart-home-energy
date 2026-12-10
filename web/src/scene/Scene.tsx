@@ -222,6 +222,7 @@ const labelPositions: Record<DeviceId, Vec> = {
   "curtain-1": [-3.9, 3.1, -0.35],
   "bulb-1": [-0.55, 3.3, 0.1],
   "fan-1": [3.05, 1.95, 1.55],
+  "robot-vacuum-1": [1.5, 0.42, -2.15],
 };
 function LabelTracker({
   id,
@@ -256,12 +257,10 @@ function Walls() {
         <Block at={[0, 3.1, -3.1]} size={[8.25, 0.06, 0.24]} color="#f7f1e7" />
       </group>
       <group ref={left}>
-        {/* 左牆依落地窗洞（Z: -2.2 ~ 1.5, Y: 0.2 ~ 2.85）分段開孔，讓窗外庭園可透視 */}
         <Block at={[-4.1, 1.55, -2.65]} size={[0.18, 3.1, 0.9]} color="#eeeadf" />
         <Block at={[-4.1, 1.55, 2.3]} size={[0.18, 3.1, 1.6]} color="#eeeadf" />
         <Block at={[-4.1, 0.1, -0.35]} size={[0.18, 0.2, 3.7]} color="#eeeadf" />
         <Block at={[-4.1, 2.975, -0.35]} size={[0.18, 0.25, 3.7]} color="#eeeadf" />
-        {/* 落地窗洞外框收邊 */}
         <Block at={[-4.1, 0.21, -0.35]} size={[0.22, 0.05, 3.76]} color="#dfd7c6" />
         <Block at={[-4.1, 2.84, -0.35]} size={[0.22, 0.05, 3.76]} color="#dfd7c6" />
         <Block at={[-4.1, 1.525, -2.2]} size={[0.22, 2.66, 0.06]} color="#dfd7c6" />
@@ -454,7 +453,37 @@ function Furniture() {
   );
 }
 
-function Fan() {
+function Fan({
+  power = false,
+  speed = 1,
+  oscillate = false,
+  reduced = false,
+}: {
+  power?: boolean;
+  speed?: number;
+  oscillate?: boolean;
+  reduced?: boolean;
+}) {
+  const head = useRef<Group>(null);
+  const blades = useRef<Group>(null);
+
+  useFrame(({ clock }, delta) => {
+    if (reduced) return;
+    if (blades.current && power) {
+      const angularSpeed = 4 + Math.max(1, Math.min(5, speed)) * 4.5;
+      blades.current.rotation.z -= delta * angularSpeed;
+    }
+    if (head.current) {
+      const targetYaw =
+        power && oscillate ? Math.sin(clock.elapsedTime * 1.1) * 0.65 : 0;
+      head.current.rotation.y = MathUtils.lerp(
+        head.current.rotation.y,
+        targetYaw,
+        1 - Math.exp(-delta * 6),
+      );
+    }
+  });
+
   return (
     <group>
       <Cylinder
@@ -467,36 +496,36 @@ function Fan() {
         args={[0.045, 0.055, 1.1, 8]}
         color="#a4ad9c"
       />
-      <Cylinder
-        at={[0, 1.3, 0]}
-        args={[0.43, 0.43, 0.13, 24]}
-        rotation={[Math.PI / 2, 0, 0]}
-        color="#d7ddd0"
-      />
-      {[0, 1, 2].map((i) => (
-        <group
-          key={i}
-          position={[0, 1.3, 0.09]}
-          rotation={[0, 0, (i * Math.PI * 2) / 3]}
-        >
-          <mesh position={[0.17, 0, 0]} scale={[0.24, 0.09, 0.025]}>
-            <sphereGeometry args={[1, 8, 6]} />
-            <meshStandardMaterial color="#8b9d82" />
-          </mesh>
+      <group ref={head} position={[0, 1.3, 0]}>
+        <Cylinder
+          at={[0, 0, 0]}
+          args={[0.43, 0.43, 0.13, 24]}
+          rotation={[Math.PI / 2, 0, 0]}
+          color="#d7ddd0"
+        />
+        <group ref={blades} position={[0, 0, 0.09]}>
+          {[0, 1, 2].map((i) => (
+            <group key={i} rotation={[0, 0, (i * Math.PI * 2) / 3]}>
+              <mesh position={[0.17, 0, 0]} scale={[0.24, 0.09, 0.025]}>
+                <sphereGeometry args={[1, 8, 6]} />
+                <meshStandardMaterial color={power ? "#6f8a63" : "#8b9d82"} />
+              </mesh>
+            </group>
+          ))}
         </group>
-      ))}
-      {[0.2, 0.32, 0.43].map((r) => (
-        <mesh key={r} position={[0, 1.3, 0.13]}>
-          <torusGeometry args={[r, 0.012, 4, 32]} />
-          <meshStandardMaterial color="#bbc3b2" />
-        </mesh>
-      ))}
-      <Cylinder
-        at={[0, 1.3, 0.15]}
-        args={[0.07, 0.07, 0.04, 12]}
-        rotation={[Math.PI / 2, 0, 0]}
-        color={cream}
-      />
+        {[0.2, 0.32, 0.43].map((r) => (
+          <mesh key={r} position={[0, 0, 0.13]}>
+            <torusGeometry args={[r, 0.012, 4, 32]} />
+            <meshStandardMaterial color="#bbc3b2" />
+          </mesh>
+        ))}
+        <Cylinder
+          at={[0, 0, 0.15]}
+          args={[0.07, 0.07, 0.04, 12]}
+          rotation={[Math.PI / 2, 0, 0]}
+          color={cream}
+        />
+      </group>
     </group>
   );
 }
@@ -664,6 +693,502 @@ function Lamp({ on, level, mired, reduced }: { on: boolean; level: number; mired
   );
 }
 
+
+/* =========================================================
+   新增：虛擬掃地機器人 3D 模型
+   只新增這個元件，不修改原本其他家電與燈光邏輯。
+   ========================================================= */
+
+function RobotVacuum({
+  status,
+  mode,
+  reduced,
+}: {
+  status: string;
+  mode: string;
+  reduced: boolean;
+}) {
+  const body = useRef<Group>(null);
+  const leftBrush = useRef<Group>(null);
+  const rightBrush = useRef<Group>(null);
+
+  const heading = useRef(0);
+  const targetHeading = useRef(0);
+  const previousStatus = useRef(status);
+  const initialized = useRef(false);
+  const visualReturning = useRef(false);
+  const returnPath = useRef<[number, number][]>([]);
+  const returnPathIndex = useRef(0);
+  const returnPlanTimer = useRef(0);
+  const turning = useRef(false);
+  const wallFollowSide = useRef<-1 | 0 | 1>(0);
+  const stuckTimer = useRef(0);
+  const lastPosition = useRef<[number, number]>([0, 0]);
+
+  // 保留目前場景中的充電座位置：充電座 group 在世界座標 [1.5, 0, -2.78]。
+  // RobotVacuum 的父 group 在 [1.5, 0, -2.15]，因此停靠點使用局部座標。
+  const dockPoint: [number, number] = [0, -0.20];
+  const running = status === "cleaning";
+  const returning = status === "returning" || visualReturning.current;
+  const active = running || returning;
+  const modeSpeed = mode === "quiet" ? 0.68 : mode === "strong" ? 1.28 : 1;
+
+  // 所有座標均為 RobotVacuum 父 group 的局部 X/Z 座標。
+  // 邊界依實際房間地板範圍放寬，避免尚未接近牆面就被判定為碰撞。
+  const bounds = { minX: -5.50, maxX: 2.50, minZ: -0.85, maxZ: 5.15 };
+  const robotRadius = 0.34;
+  const rectObstacles = [
+    // 洗衣機
+    { x: 1.35, z: 0.25, halfX: 0.56, halfZ: 0.51 },
+    // 沙發
+    { x: -2.30, z: 3.80, halfX: 1.53, halfZ: 0.56 },
+    // 茶几
+    { x: -2.15, z: 2.12, halfX: 0.88, halfZ: 0.48 },
+  ];
+  const circleObstacles = [
+    { x: 1.55, z: 3.70, radius: 0.84 }, // 立扇
+    { x: -4.65, z: 4.15, radius: 0.62 }, // 左側大型植栽
+    { x: -4.40, z: -0.05, radius: 0.62 }, // 後側植栽
+  ];
+
+  // 充電座前方保留窄通道；其他位置仍完整套用牆壁與家具碰撞。
+  const inDockApproach = (x: number, z: number) =>
+    Math.abs(x - dockPoint[0]) < 0.25 &&
+    z >= dockPoint[1] - 0.18 && z <= dockPoint[1] + 0.12;
+
+  const isBlocked = (x: number, z: number): boolean => {
+    if (inDockApproach(x, z)) return false;
+    if (
+      x < bounds.minX + robotRadius ||
+      x > bounds.maxX - robotRadius ||
+      z < bounds.minZ + robotRadius ||
+      z > bounds.maxZ - robotRadius
+    ) return true;
+
+    for (const o of rectObstacles) {
+      if (
+        Math.abs(x - o.x) < o.halfX + robotRadius + 0.04 &&
+        Math.abs(z - o.z) < o.halfZ + robotRadius + 0.04
+      ) return true;
+    }
+    for (const o of circleObstacles) {
+      if (Math.hypot(x - o.x, z - o.z) < o.radius + robotRadius + 0.04) return true;
+    }
+    return false;
+  };
+
+  const rayClearance = (x: number, z: number, angle: number, maxDistance: number) => {
+    // 較細的取樣可減少「還有空間卻提早轉彎」的情況。
+    for (let d = 0.06; d <= maxDistance; d += 0.06) {
+      if (isBlocked(x + Math.sin(angle) * d, z + Math.cos(angle) * d)) return d;
+    }
+    return maxDistance;
+  };
+
+  const chooseCleaningHeading = (
+    x: number,
+    z: number,
+    currentHeading: number,
+  ): number | null => {
+    let bestHeading: number | null = null;
+    let bestScore = -Infinity;
+    const offsets = [
+      0, Math.PI / 12, -Math.PI / 12,
+      Math.PI / 6, -Math.PI / 6,
+      Math.PI / 4, -Math.PI / 4,
+      Math.PI / 3, -Math.PI / 3,
+      Math.PI / 2, -Math.PI / 2,
+      Math.PI * 2 / 3, -Math.PI * 2 / 3,
+      Math.PI * 5 / 6, -Math.PI * 5 / 6,
+      Math.PI,
+    ];
+
+    for (const offset of offsets) {
+      const angle = currentHeading + offset;
+      const front = rayClearance(x, z, angle, 1.8);
+      if (front < 0.12) continue;
+
+      const left = rayClearance(x, z, angle - Math.PI / 2, 1.0);
+      const right = rayClearance(x, z, angle + Math.PI / 2, 1.0);
+      // 偏好能貼近牆面/家具邊緣的方向，但保留安全間距。
+      const sideDistance = Math.min(left, right);
+      const edgeBonus = sideDistance < 0.90
+        ? 1.0 - Math.min(1, Math.abs(sideDistance - 0.28) / 0.72)
+        : 0;
+      const forwardBonus = Math.min(front, 1.8) * 0.55;
+      const turnCost = Math.abs(offset) * 0.10;
+
+      // 角落方向只加分，不會為了角落分數選擇被障礙物封死的路徑。
+      const px = x + Math.sin(angle) * Math.min(front, 1.0);
+      const pz = z + Math.cos(angle) * Math.min(front, 1.0);
+      const nearXEdge = Math.min(px - bounds.minX, bounds.maxX - px) < 1.0;
+      const nearZEdge = Math.min(pz - bounds.minZ, bounds.maxZ - pz) < 1.0;
+      const cornerBonus = nearXEdge && nearZEdge ? 0.45 : 0;
+      const score = forwardBonus + edgeBonus * 1.15 + cornerBonus - turnCost;
+
+      if (score > bestScore) {
+        bestScore = score;
+        bestHeading = angle;
+      }
+    }
+
+    if (bestHeading !== null) {
+      const left = rayClearance(x, z, bestHeading - Math.PI / 2, 0.95);
+      const right = rayClearance(x, z, bestHeading + Math.PI / 2, 0.95);
+      wallFollowSide.current = Math.min(left, right) < 0.90
+        ? (left <= right ? -1 : 1)
+        : 0;
+    }
+    return bestHeading;
+  };
+
+  // 有界 BFS：只在房間內搜尋，起點若貼近障礙物會自動尋找最近可行格，並避免斜向穿過家具角落。
+  const buildReturnPath = (startX: number, startZ: number): [number, number][] => {
+    const cell = 0.18;
+    const minX = bounds.minX + robotRadius;
+    const minZ = bounds.minZ + robotRadius;
+    const maxGX = Math.floor((bounds.maxX - robotRadius - minX) / cell);
+    const maxGZ = Math.floor((bounds.maxZ - robotRadius - minZ) / cell);
+    const toGrid = (x: number, z: number): [number, number] => [
+      Math.max(0, Math.min(maxGX, Math.round((x - minX) / cell))),
+      Math.max(0, Math.min(maxGZ, Math.round((z - minZ) / cell))),
+    ];
+    const toWorld = (gx: number, gz: number): [number, number] => [
+      minX + gx * cell,
+      minZ + gz * cell,
+    ];
+    let [sx, sz] = toGrid(startX, startZ);
+    const [gx, gz] = toGrid(dockPoint[0], dockPoint[1]);
+
+    // 若起點網格剛好壓到障礙物邊界，往外找最近的可行網格
+    if (isBlocked(...toWorld(sx, sz))) {
+      let found = false;
+      for (let r = 1; r <= 4 && !found; r++) {
+        for (let dx = -r; dx <= r && !found; dx++) {
+          for (let dz = -r; dz <= r && !found; dz++) {
+            const nx = sx + dx;
+            const nz = sz + dz;
+            if (nx < 0 || nz < 0 || nx > maxGX || nz > maxGZ) continue;
+            if (!isBlocked(...toWorld(nx, nz))) {
+              sx = nx;
+              sz = nz;
+              found = true;
+            }
+          }
+        }
+      }
+    }
+
+    const key = (x: number, z: number) => x + ',' + z;
+    const queue: [number, number][] = [[sx, sz]];
+    const cameFrom = new Map<string, string>();
+    const seen = new Set<string>([key(sx, sz)]);
+    const dirs: [number, number][] = [
+      [1, 0], [-1, 0], [0, 1], [0, -1],
+      [1, 1], [1, -1], [-1, 1], [-1, -1],
+    ];
+
+    for (let head = 0; head < queue.length && head < 12000; head++) {
+      const [cx, cz] = queue[head];
+      if (cx === gx && cz === gz) {
+        let cursor = key(cx, cz);
+        const reversed: [number, number][] = [toWorld(cx, cz)];
+        while (cameFrom.has(cursor)) {
+          cursor = cameFrom.get(cursor)!;
+          const [px, pz] = cursor.split(',').map(Number);
+          reversed.push(toWorld(px, pz));
+        }
+        reversed.reverse();
+        if (reversed.length > 1) reversed.shift();
+        reversed.push(dockPoint);
+        return reversed;
+      }
+
+      for (const [dx, dz] of dirs) {
+        const nx = cx + dx;
+        const nz = cz + dz;
+        if (nx < 0 || nz < 0 || nx > maxGX || nz > maxGZ) continue;
+        const k = key(nx, nz);
+        if (seen.has(k)) continue;
+        const [wx, wz] = toWorld(nx, nz);
+        if (isBlocked(wx, wz)) continue;
+        if (dx !== 0 && dz !== 0) {
+          const sideA = toWorld(cx + dx, cz);
+          const sideB = toWorld(cx, cz + dz);
+          if (isBlocked(...sideA) || isBlocked(...sideB)) continue;
+        }
+        seen.add(k);
+        cameFrom.set(k, key(cx, cz));
+        queue.push([nx, nz]);
+      }
+    }
+    // 保底：若極端位置找不到 BFS 路徑，仍直接朝充電座緩慢移動，避免卡死原地
+    return [dockPoint];
+  };
+
+  useFrame((_, delta) => {
+    const robot = body.current;
+    if (!robot) return;
+    const dt = Math.min(delta, 0.05);
+
+    if (!initialized.current) {
+      initialized.current = true;
+      robot.position.set(dockPoint[0], 0, dockPoint[1]);
+      heading.current = 0;
+      targetHeading.current = 0;
+      previousStatus.current = status;
+      lastPosition.current = [robot.position.x, robot.position.z];
+    }
+
+    if (status !== previousStatus.current) {
+      const old = previousStatus.current;
+      if (status === "cleaning") {
+        if (["charging", "docked", "idle", "completed"].includes(old)) {
+          robot.position.set(dockPoint[0], 0, dockPoint[1]);
+          heading.current = 0;
+          targetHeading.current = 0;
+        }
+        visualReturning.current = false;
+        turning.current = false;
+        wallFollowSide.current = 0;
+        stuckTimer.current = 0;
+      } else if (status === "returning") {
+        visualReturning.current = true;
+        returnPath.current = [];
+        returnPathIndex.current = 0;
+        returnPlanTimer.current = 0;
+        turning.current = false;
+      } else if (status === "paused") {
+        visualReturning.current = false;
+      } else if (["charging", "docked", "idle", "completed"].includes(status)) {
+        visualReturning.current = false;
+        robot.position.set(dockPoint[0], 0, dockPoint[1]);
+        heading.current = 0;
+        targetHeading.current = 0;
+        returnPath.current = [];
+        returnPathIndex.current = 0;
+      }
+      previousStatus.current = status;
+    }
+
+    const returningNow = status === "returning" || visualReturning.current;
+    if (running || returningNow) {
+      const x = robot.position.x;
+      const z = robot.position.z;
+
+      if (returningNow) {
+        const distanceToDock = Math.hypot(x - dockPoint[0], z - dockPoint[1]);
+        if (distanceToDock <= 0.11) {
+          robot.position.set(dockPoint[0], 0, dockPoint[1]);
+          heading.current = 0;
+          targetHeading.current = 0;
+          robot.rotation.y = 0;
+          visualReturning.current = false;
+          returnPath.current = [];
+          returnPathIndex.current = 0;
+          turning.current = false;
+        } else {
+          returnPlanTimer.current += dt;
+          if (returnPath.current.length === 0 && returnPlanTimer.current >= 0.1) {
+            returnPath.current = buildReturnPath(x, z);
+            returnPathIndex.current = 0;
+            returnPlanTimer.current = 0;
+          }
+
+          let target = returnPath.current[returnPathIndex.current];
+          while (
+            target &&
+            returnPathIndex.current < returnPath.current.length - 1 &&
+            Math.hypot(target[0] - x, target[1] - z) < 0.14
+          ) {
+            returnPathIndex.current++;
+            target = returnPath.current[returnPathIndex.current];
+          }
+
+          if (!target) {
+            target = dockPoint;
+          }
+
+          const targetAngle = Math.atan2(target[0] - x, target[1] - z);
+          const diff = Math.atan2(
+            Math.sin(targetAngle - heading.current),
+            Math.cos(targetAngle - heading.current),
+          );
+          const turnStep = Math.min(Math.abs(diff), 4.5 * dt);
+          heading.current += Math.sign(diff) * turnStep;
+          robot.rotation.y = heading.current;
+
+          if (Math.abs(diff) < 0.25) {
+            const distance = Math.hypot(target[0] - x, target[1] - z);
+            const move = Math.min(0.85 * dt, distance);
+            const nx = x + Math.sin(heading.current) * move;
+            const nz = z + Math.cos(heading.current) * move;
+            const finalDockSegment = returnPathIndex.current >= returnPath.current.length - 1;
+            const canStep =
+              !isBlocked(nx, nz) ||
+              isBlocked(x, z) ||
+              finalDockSegment ||
+              inDockApproach(nx, nz);
+            if (canStep) {
+              robot.position.x = nx;
+              robot.position.z = nz;
+            } else {
+              returnPath.current = [];
+              returnPathIndex.current = 0;
+              returnPlanTimer.current = 0;
+            }
+          }
+        }
+      } else {
+        const front = rayClearance(x, z, heading.current, 1.0);
+        const leftSide = rayClearance(x, z, heading.current - Math.PI / 2, 1.0);
+        const rightSide = rayClearance(x, z, heading.current + Math.PI / 2, 1.0);
+
+        // 僅在真正接近障礙物時轉向；碰撞範圍已包含機器人半徑。
+        const needsNewDirection = front <= 0.12;
+        if (needsNewDirection && !turning.current) {
+          const nextHeading = chooseCleaningHeading(x, z, heading.current);
+          if (nextHeading !== null) {
+            targetHeading.current = nextHeading;
+            turning.current = true;
+          } else {
+            const backX = x - Math.sin(heading.current) * 0.16;
+            const backZ = z - Math.cos(heading.current) * 0.16;
+            if (!isBlocked(backX, backZ)) {
+              robot.position.x = backX;
+              robot.position.z = backZ;
+            }
+            targetHeading.current = heading.current + Math.PI * 0.65;
+            turning.current = true;
+          }
+        }
+
+        if (turning.current) {
+          const diff = Math.atan2(
+            Math.sin(targetHeading.current - heading.current),
+            Math.cos(targetHeading.current - heading.current),
+          );
+          const turnStep = Math.min(Math.abs(diff), 3.0 * dt);
+          heading.current += Math.sign(diff) * turnStep;
+          robot.rotation.y = heading.current;
+          if (Math.abs(diff) < 0.07) {
+            heading.current = targetHeading.current;
+            robot.rotation.y = heading.current;
+            turning.current = false;
+          }
+        } else if (!needsNewDirection) {
+          // 沿牆/家具邊緣追蹤：保持與膨脹碰撞面的距離約 0.28m。
+          // side 值是相對機器人中心到安全碰撞邊界的距離。
+          let sideCorrection = 0;
+          if (wallFollowSide.current === -1 && leftSide < 0.98) {
+            sideCorrection = -(leftSide - 0.28) * 0.55;
+          } else if (wallFollowSide.current === 1 && rightSide < 0.98) {
+            sideCorrection = (rightSide - 0.28) * 0.55;
+          } else if (leftSide < 0.72 || rightSide < 0.72) {
+            wallFollowSide.current = leftSide <= rightSide ? -1 : 1;
+          } else {
+            wallFollowSide.current = 0;
+          }
+          heading.current += Math.max(-0.55, Math.min(0.55, sideCorrection)) * dt;
+          robot.rotation.y = heading.current;
+
+          const adjustedFront = rayClearance(x, z, heading.current, 0.55);
+          const obstacleSlowdown = adjustedFront < 0.55
+            ? Math.max(0.68, adjustedFront / 0.55)
+            : 1;
+          const speed = 0.58 * modeSpeed * obstacleSlowdown;
+          const nx = x + Math.sin(heading.current) * speed * dt;
+          const nz = z + Math.cos(heading.current) * speed * dt;
+
+          if (!isBlocked(nx, nz)) {
+            robot.position.x = nx;
+            robot.position.z = nz;
+          } else {
+            const nextHeading = chooseCleaningHeading(x, z, heading.current);
+            if (nextHeading !== null) {
+              targetHeading.current = nextHeading;
+            } else {
+              targetHeading.current = heading.current + Math.PI / 2;
+            }
+            turning.current = true;
+          }
+        }
+
+        // 卡住偵測：位置長時間幾乎不變時，倒退再重新選路。
+        const moved = Math.hypot(
+          robot.position.x - lastPosition.current[0],
+          robot.position.z - lastPosition.current[1],
+        );
+        if (moved < 0.002) stuckTimer.current += dt;
+        else stuckTimer.current = 0;
+        if (stuckTimer.current > 1.8 && !turning.current) {
+          const backX = robot.position.x - Math.sin(heading.current) * 0.20;
+          const backZ = robot.position.z - Math.cos(heading.current) * 0.20;
+          if (!isBlocked(backX, backZ)) {
+            robot.position.x = backX;
+            robot.position.z = backZ;
+          }
+          targetHeading.current = heading.current + Math.PI * 0.62;
+          turning.current = true;
+          stuckTimer.current = 0;
+          wallFollowSide.current = 0;
+        }
+        lastPosition.current = [robot.position.x, robot.position.z];
+      }
+    }
+
+    if (running && !reduced) {
+      const brushSpeed = mode === "quiet" ? 8 : mode === "strong" ? 18 : 12;
+      if (leftBrush.current) leftBrush.current.rotation.y += dt * brushSpeed;
+      if (rightBrush.current) rightBrush.current.rotation.y -= dt * brushSpeed;
+    }
+  });
+
+  return (
+    <group ref={body}>
+      <Cylinder at={[0, 0.13, 0]} args={[0.34, 0.34, 0.17, 48]} color="#d9ded8" />
+      <Cylinder at={[0, 0.222, 0]} args={[0.315, 0.315, 0.035, 48]} color="#f4f5ef" />
+      <Cylinder at={[0, 0.245, 0]} args={[0.12, 0.12, 0.012, 32]} color="#87958c" />
+      <Cylinder at={[0, 0.254, 0]} args={[0.075, 0.075, 0.012, 32]} color="#34443f" />
+      <mesh position={[0, 0.17, 0.325]}>
+        <boxGeometry args={[0.2, 0.045, 0.025]} />
+        <meshStandardMaterial color="#394843" metalness={0.45} roughness={0.3} />
+      </mesh>
+      <mesh position={[0, 0.174, 0.341]}>
+        <boxGeometry args={[0.12, 0.012, 0.006]} />
+        <meshBasicMaterial color={active ? "#79c9b0" : "#9ba69e"} />
+      </mesh>
+      <Cylinder at={[0, 0.29, 0]} args={[0.075, 0.075, 0.065, 24]} color="#53645c" />
+      <Cylinder at={[0, 0.326, 0]} args={[0.052, 0.052, 0.012, 24]} color="#202c29" />
+      <mesh position={[0, 0.334, 0]}>
+        <circleGeometry args={[0.025, 24]} />
+        <meshBasicMaterial color="#8ac6bd" />
+      </mesh>
+      <Cylinder at={[-0.29, 0.105, 0]} args={[0.085, 0.085, 0.045, 20]} rotation={[0, 0, Math.PI / 2]} color="#29332f" />
+      <Cylinder at={[0.29, 0.105, 0]} args={[0.085, 0.085, 0.045, 20]} rotation={[0, 0, Math.PI / 2]} color="#29332f" />
+      <Cylinder at={[0, 0.055, -0.245]} args={[0.045, 0.045, 0.035, 16]} color="#68766e" />
+      <group ref={leftBrush} position={[-0.22, 0.055, 0.22]}>
+        <Cylinder at={[0, 0, 0]} args={[0.025, 0.025, 0.025, 12]} color="#59675f" />
+        {[0, 1, 2].map((i) => (
+          <mesh key={i} position={[Math.cos((i * Math.PI * 2) / 3) * 0.085, -0.012, Math.sin((i * Math.PI * 2) / 3) * 0.085]} rotation={[0, -(i * Math.PI * 2) / 3, 0]}>
+            <boxGeometry args={[0.14, 0.012, 0.012]} />
+            <meshStandardMaterial color="#7d8d82" />
+          </mesh>
+        ))}
+      </group>
+      <group ref={rightBrush} position={[0.22, 0.055, 0.22]}>
+        <Cylinder at={[0, 0, 0]} args={[0.025, 0.025, 0.025, 12]} color="#59675f" />
+        {[0, 1, 2].map((i) => (
+          <mesh key={i} position={[Math.cos((i * Math.PI * 2) / 3) * 0.085, -0.012, Math.sin((i * Math.PI * 2) / 3) * 0.085]} rotation={[0, -(i * Math.PI * 2) / 3, 0]}>
+            <boxGeometry args={[0.14, 0.012, 0.012]} />
+            <meshStandardMaterial color="#7d8d82" />
+          </mesh>
+        ))}
+      </group>
+    </group>
+  );
+}
+
 function DayNightLighting({ clock, reduced }: { clock: DayNightState; reduced: boolean }) {
   const ambient = useRef<AmbientLight>(null);
   const hemisphere = useRef<HemisphereLight>(null);
@@ -723,7 +1248,6 @@ function CameraRig({ reset }: { reset: number }) {
   const baseZoom = Math.min(size.width / 17.5, size.height / 13.5);
   const baseZoomRef = useRef(baseZoom);
 
-  // 僅於初次掛載或點擊「重設視角」時重置鏡頭位置與目標點，避免對話框開關造成視角跳動
   useEffect(() => {
     camera.position.set(12, 16.5, 12);
     camera.zoom = baseZoomRef.current;
@@ -732,7 +1256,6 @@ function CameraRig({ reset }: { reset: number }) {
     controls.current?.update();
   }, [camera, reset]);
 
-  // 畫布尺寸於 100% ↔ 75% 切換時，保留使用者當前的旋轉角度與焦點，僅等比調整縮放
   useEffect(() => {
     const prevBase = baseZoomRef.current;
     if (prevBase > 0 && baseZoom > 0 && prevBase !== baseZoom) {
@@ -904,7 +1427,6 @@ export default function Scene({
               "curtain-1",
               [-3.9, 0, -0.35],
               <>
-                {/* 落地窗半透明玻璃：拉開窗簾時可直接透視左側庭園 */}
                 <mesh position={[-0.14, 1.52, 0]}>
                   <boxGeometry args={[0.04, 2.65, 3.7]} />
                   <meshStandardMaterial
@@ -949,7 +1471,81 @@ export default function Scene({
               [-0.55, 2.7, 0.1],
               <Lamp on={lightOn} level={lightLevel} mired={lightMired} reduced={reduced} />,
             )}
-            {pick("fan-1", [3.05, 0, 1.55], <Fan />)}
+            {pick(
+              "fan-1",
+              [3.05, 0, 1.55],
+              <Fan
+                power={
+                  home?.devices["fan-1"]?.fresh === true &&
+                  (home?.devices["fan-1"]?.state?.power ?? false)
+                }
+                speed={home?.devices["fan-1"]?.state?.speed ?? 1}
+                oscillate={
+                  home?.devices["fan-1"]?.fresh === true &&
+                  (home?.devices["fan-1"]?.state?.oscillate ?? false)
+                }
+                reduced={reduced}
+              />,
+            )}
+            {/* Robot Vacuum */}
+            {pick(
+              "robot-vacuum-1",
+              [1.5, 0, -2.15],
+              <RobotVacuum
+                status={
+                  home?.devices["robot-vacuum-1"]?.fresh === true
+                    ? home?.devices["robot-vacuum-1"]?.state?.status ?? "docked"
+                    : "paused"
+                }
+                  mode={
+                    home?.devices["robot-vacuum-1"]?.fresh === true
+                      ? home?.devices["robot-vacuum-1"]?.state?.mode ?? "standard"
+                      : "standard"
+                  }
+                reduced={reduced}
+              />,
+              )}
+            {/* Robot Vacuum Charging Dock */}
+            <group position={[1.5, 0, -2.78]}>
+              {/* 充電座背板 */}
+              <mesh
+              position={[0, 0.26, -0.035]}
+              castShadow
+              receiveShadow
+              >
+                <boxGeometry args={[0.58, 0.52, 0.07]} />
+                <meshStandardMaterial
+                color="#d8ded7"
+                roughness={0.75}
+                />
+                </mesh>
+                {/* 地面充電底座 */}
+                <mesh
+                position={[0, 0.012, 0.12]}
+                castShadow
+                receiveShadow
+                >
+                  <boxGeometry args={[0.62, 0.024, 0.28]} />
+                  <meshStandardMaterial
+                  color="#68766e"
+                  roughness={0.65}
+                  />
+                  </mesh>
+                  {/* 金屬充電接點 */}
+                  <mesh position={[0, 0.03, 0.23]}>
+                    <boxGeometry args={[0.14, 0.012, 0.012]} />
+                    <meshStandardMaterial
+                    color="#d8bd83"
+                    metalness={0.7}
+                    roughness={0.3}
+                    />
+                    </mesh>
+                    {/* 充電指示燈 */}
+                    <mesh position={[0, 0.44, 0.006]}>
+                      <boxGeometry args={[0.12, 0.018, 0.01]} />
+                      <meshBasicMaterial color="#8ac6bd" />
+                      </mesh>
+                      </group>
             <mesh
               rotation={[-Math.PI / 2, 0, 0]}
               position={[0, -0.87, 0]}

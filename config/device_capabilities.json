@@ -1,6 +1,6 @@
 {
   "Main Agent": {
-    "devices": ["washer-1", "ac-1", "bulb-1", "tv-1", "curtain-1"],
+    "devices": ["washer-1", "ac-1", "bulb-1", "tv-1", "curtain-1", "fan-1", "robot-vacuum-1"],
     "can": ["read_home", "read_roles", "delegate"],
     "cannot": ["control_device", "approve_task"]
   },
@@ -29,8 +29,18 @@
     "can": ["read_curtain", "control_curtain", "schedule_curtain", "manage_curtain_schedule"],
     "cannot": ["control_other_device", "approve_task", "delegate"]
   },
+  "Fan Agent": {
+    "devices": ["fan-1"],
+    "can": ["read_fan", "control_fan"],
+    "cannot": ["control_other_device", "approve_task", "delegate"]
+  },
+  "Robot Vacuum Agent": {
+    "devices": ["robot-vacuum-1"],
+    "can": ["read_robot_vacuum", "control_robot_vacuum"],
+    "cannot": ["control_other_device", "approve_task", "delegate"]
+  },
   "Controller": {
-    "devices": ["washer-1", "ac-1", "bulb-1", "curtain-1", "tv-1"],
+    "devices": ["washer-1", "ac-1", "bulb-1", "curtain-1", "tv-1", "fan-1", "robot-vacuum-1"],
     "can": ["validate_authorization", "dispatch_command", "confirm_feedback"],
     "cannot": ["infer_user_intent"]
   }

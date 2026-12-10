@@ -77,8 +77,8 @@ class HemsSettings:
         requests = int(os.getenv("AGENT_MAX_REQUESTS", "15"))
         seconds = float(os.getenv("AGENT_MAX_SECONDS", "120"))
         single = float(os.getenv("AGENT_REQUEST_SECONDS", "20"))
-        if not 1 <= requests <= 15 or not 0 < seconds <= 120 or not 0 < single <= 20:
-            raise ValueError("Agent 預算不可超過 15 次／120 秒／單次 20 秒")
+        if not 1 <= requests <= 15 or not 0 < seconds <= 300 or not 0 < single <= 120:
+            raise ValueError("Agent 預算不可超過 15 次／300 秒／單次 120 秒")
         database = str((base / os.getenv("HEMS_DB", "artifacts/hems.sqlite3")).resolve())
         device_database = str((base / os.getenv("HEMS_DEVICE_DB", "artifacts/washer.sqlite3")).resolve())
         if database == device_database:

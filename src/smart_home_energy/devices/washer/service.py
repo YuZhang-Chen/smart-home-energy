@@ -219,6 +219,12 @@ class WasherTransport:
             elif self.device_id == "tv-1":
                 from smart_home_energy.devices.tv.domain import TVCommand, TVState, TVResult
                 cls = {"command": TVCommand, "state": TVState, "result": TVResult}[kind]
+            elif self.device_id == "fan-1":
+                from smart_home_energy.devices.fan.domain import FanCommand, FanState, FanResult
+                cls = {"command": FanCommand, "state": FanState, "result": FanResult}[kind]
+            elif self.device_id == "robot-vacuum-1":
+                from smart_home_energy.devices.robot_vacuum.domain import RobotVacuumCommand, RobotVacuumState, RobotVacuumResult
+                cls = {"command": RobotVacuumCommand, "state": RobotVacuumState, "result": RobotVacuumResult}[kind]
             data = json.loads(message.payload)
             if not isinstance(data, dict) or set(data) != {f.name for f in fields(cls)}:
                 raise ValueError("MQTT 訊息必須包含完整協議欄位")

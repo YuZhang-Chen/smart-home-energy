@@ -1,0 +1,3 @@
+
+"""Virtual robot vacuum device."""
+

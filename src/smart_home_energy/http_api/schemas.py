@@ -301,6 +301,24 @@ class TVControlRequest(RequestInput):
     kind: Literal["tv_control"]
     payload: TVControlPayload
 
+class FanPayload(Input):
+    device_id: Literal["fan-1"] = "fan-1"
+    power: bool | None = Field(default=None, strict=True)
+    speed: int | None = Field(default=None, ge=1, le=5, strict=True)
+    oscillate: bool | None = Field(default=None, strict=True)
+    mode: Literal["normal", "natural", "sleep"] | None = None
+    timer_minutes: int | None = Field(default=None, ge=0, le=480, strict=True)
+
+    @model_validator(mode="after")
+    def target_present(self):
+        if all(val is None for val in (self.power, self.speed, self.oscillate, self.mode, self.timer_minutes)):
+            raise ValueError("請至少指定一項電風扇控制參數")
+        return self
+
+
+class FanRequest(RequestInput):
+    kind: Literal["set_fan"]
+    payload: FanPayload
 
 WebRequest = Annotated[
     ACRequest | WasherRequest | ApprovalRequest | TaskRequest | DetailsRequest | ConfirmedRequest
@@ -308,6 +326,6 @@ WebRequest = Annotated[
     | LightingRuleRequest | LightingResumeRequest
     | CurtainPositionRequest | CurtainStopRequest | CurtainSceneRequest
     | CurtainScheduleCreateRequest | CurtainScheduleToggleRequest | CurtainScheduleDeleteRequest
-    | TVControlRequest,
+    | TVControlRequest | FanRequest,
     Body(discriminator="kind"),
 ]

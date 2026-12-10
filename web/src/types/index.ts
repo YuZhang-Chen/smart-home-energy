@@ -1,5 +1,5 @@
 export type LiveId = "ac-1" | "washer-1";
-export type DeviceId = LiveId | "bulb-1" | "tv-1" | "curtain-1" | "fan-1";
+export type DeviceId = LiveId | "bulb-1" | "tv-1" | "curtain-1" | "fan-1" | "robot-vacuum-1";
 export interface SceneDevice {
   id: DeviceId;
   name: string;
@@ -54,7 +54,15 @@ export const devices: SceneDevice[] = [
     name: "電風扇",
     english: "FAN",
     location: "客廳 · 右側",
-    source: "display",
+    source: "service",
+    capability: "info",
+  },
+  {
+    id: "robot-vacuum-1",
+    name: "掃地機器人",
+    english: "ROBOT VACUUM",
+    location: "客廳 · 地面清掃區",
+    source: "service",
     capability: "info",
   },
 ];
@@ -251,6 +259,48 @@ export interface TVSnapshot {
   active_task: null;
   latest_task: null;
 }
+export interface FanState {
+  device_id: "fan-1";
+  power: boolean;
+  speed: number;
+  oscillate: boolean;
+  mode: "normal" | "natural" | "sleep";
+  timer_minutes: number;
+  timer_ends_at?: string | null;
+  power_w: number;
+  energy_kwh?: number;
+  observed_at: string;
+  boot_id?: string;
+  state_version?: number;
+  fault?: string | null;
+}
+export interface FanSnapshot {
+  state: FanState | null;
+  fresh: boolean;
+  active_task: null;
+  latest_task: null;
+}
+export interface RobotVacuumState {
+  device_id: "robot-vacuum-1";
+  power: boolean;
+  status: "docked" | "charging" | "cleaning" | "paused" | "returning";
+  mode: "quiet" | "standard" | "strong";
+  battery: number;
+  progress: number;
+  cleaned_area_m2: number;
+  power_w: number;
+  energy_kwh?: number;
+  dock_connected: boolean;
+  observed_at: string;
+  updated_at: string;
+  fault: string | null;
+}
+export interface RobotVacuumSnapshot {
+  state: RobotVacuumState | null;
+  fresh: boolean;
+  active_task: null;
+  latest_task: null;
+}
 export interface Home {
   server_time: string;
   clock: { now: string; speed: number; clock_id: string };
@@ -258,6 +308,8 @@ export interface Home {
     "bulb-1": BulbSnapshot;
     "curtain-1"?: CurtainSnapshot;
     "tv-1"?: TVSnapshot;
+    "fan-1"?: FanSnapshot;
+    "robot-vacuum-1"?: RobotVacuumSnapshot;
   };
   preferences: {
     target_c: number;
@@ -283,10 +335,10 @@ export interface RequestStatus {
 }
 
 export function isFresh(
-  snapshot: { state: { observed_at: string } | null } | undefined,
+  snapshot: { state: { observed_at?: string } | null } | undefined,
   realNow: number,
 ): boolean {
-  if (!snapshot?.state) return false;
+  if (!snapshot?.state?.observed_at) return false;
   const age = realNow - Date.parse(snapshot.state.observed_at);
   return age >= -2000 && age <= 10_000;
 }

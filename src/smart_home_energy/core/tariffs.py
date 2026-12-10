@@ -276,7 +276,7 @@ def device_usage_summary(repo, tariff, now=None):
         metered.setdefault(device, []).append((start, 3600.0, kwh * 1000))
 
     summary = []
-    for device_id in ("ac-1", "washer-1", "bulb-1", "tv-1", "curtain-1"):
+    for device_id in ("ac-1", "washer-1", "bulb-1", "tv-1", "curtain-1", "fan-1", "robot-vacuum-1"):
         state = repo.device(device_id)
         current_power = float(state.get("power_w", 0.0)) if state and state.get("power_w") is not None else 0.0
         segs = [seg for task in approved_tasks if task.device_id == device_id for seg in task_segments(task, repo)]

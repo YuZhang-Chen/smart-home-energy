@@ -281,7 +281,7 @@ class DeviceEnergyTests(unittest.TestCase):
         body = resp.json()
         self.assertAlmostEqual(body["total_power_w"], 120.0)
         by_id = {d["device_id"]: d for d in body["devices"]}
-        self.assertEqual(set(by_id), {"ac-1", "washer-1", "bulb-1", "tv-1", "curtain-1"})
+        self.assertEqual(set(by_id), {"ac-1", "washer-1", "bulb-1", "tv-1", "curtain-1", "fan-1", "robot-vacuum-1"})
         self.assertAlmostEqual(by_id["bulb-1"]["power_w"], 9.0)
         self.assertAlmostEqual(by_id["bulb-1"]["today_kwh"], 0.01)
         self.assertAlmostEqual(by_id["tv-1"]["power_w"], 81.0)
