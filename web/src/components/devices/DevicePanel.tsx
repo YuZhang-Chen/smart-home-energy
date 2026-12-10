@@ -32,7 +32,7 @@ import {
 export { PlanForm };
 
 const finite = (value: number | undefined, digits = 0) =>
-  value === undefined ? "—" : value.toFixed(digits);
+  value === undefined || !Number.isFinite(value) ? "—" : value.toFixed(digits);
 
 function TaskActions({
   task,
@@ -485,6 +485,22 @@ export default function DevicePanel({
             <span>
               {lightOn ? "讓日常，多一點溫暖。" : "留一點安靜，給此刻。"}
             </span>
+          </div>
+          <div className="telemetry-grid">
+            <div className="metric">
+              <span>即時功率</span>
+              <strong>
+                {finite(bulbState?.power_w, 1)}
+                <small> W</small>
+              </strong>
+            </div>
+            <div className="metric">
+              <span>累計用電</span>
+              <strong>
+                {finite(bulbState?.energy_kwh, 3)}
+                <small> kWh</small>
+              </strong>
+            </div>
           </div>
           <div className="light-control">
             <div>

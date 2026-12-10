@@ -135,6 +135,8 @@ def _start_background_services(api_port: int, runtime_port: int) -> list[subproc
         ("ac", "smart_home_energy.devices.ac.service"),
         ("washer", "smart_home_energy.devices.washer.service"),
         ("bulb", "smart_home_energy.devices.bulb.service"),
+        ("curtain", "smart_home_energy.devices.curtain.service"),
+        ("tv", "smart_home_energy.devices.tv.service"),
         ("control", "smart_home_energy.control.washer_controller"),
     )
     for name, module in service_modules:

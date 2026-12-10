@@ -11,6 +11,9 @@ import "../../styles/curtain.css";
 
 const API = "/api/curtain";
 
+const finite = (value: number | undefined, digits = 0) =>
+  value === undefined || !Number.isFinite(value) ? "—" : value.toFixed(digits);
+
 type SubmitFn = (kind: string, payload: Record<string, unknown>) => void;
 
 interface CurtainControlProps {
@@ -374,6 +377,23 @@ export default function CurtainControl({
           <span />
           {connected ? "已連線" : "未連線"}
         </span>
+      </div>
+
+      <div className="telemetry-grid">
+        <div className="metric">
+          <span>即時功率</span>
+          <strong>
+            {finite(status?.power_w, 1)}
+            <small> W</small>
+          </strong>
+        </div>
+        <div className="metric">
+          <span>累計用電</span>
+          <strong>
+            {finite(status?.energy_kwh, 3)}
+            <small> kWh</small>
+          </strong>
+        </div>
       </div>
 
       <section className="curtain-overview">

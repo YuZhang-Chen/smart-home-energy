@@ -9,7 +9,7 @@ import {
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import App, { CurtainActionCard, LightActionCard, ProposalCard, TVActionCard } from "./App";
-import { DiagnosticsView, SettingsView } from "./pages";
+import { DiagnosticsView, EnergyView, SettingsView } from "./pages";
 import CurtainControl from "./components/devices/CurtainControl";
 import TVControl from "./components/devices/TVControl";
 import { useCommands } from "./hooks/useHome";
@@ -794,5 +794,133 @@ describe("TVControl Main Agent & durable request queue integration", () => {
     expect(screen.queryAllByRole("button")).toHaveLength(0);
 
     view.unmount();
+  });
+
+  it("renders power_w and energy_kwh metrics on bulb, TV, and curtain cards and whole-home energy view", async () => {
+    const home = fixture();
+    home.devices["bulb-1"].state = {
+      ...home.devices["bulb-1"].state!,
+      power_w: 9.0,
+      energy_kwh: 0.123,
+    };
+
+    const bulbView = render(
+      <DevicePanel
+        device={devices.find((d) => d.id === "bulb-1")!}
+        home={home}
+        realNow={Date.parse(stamp)}
+        lightOn
+        setLightOn={vi.fn()}
+        tvPower={false}
+        onTVPowerChange={vi.fn()}
+        submit={vi.fn()}
+        busy={false}
+        connected
+      />,
+    );
+    expect(screen.getByText("即時功率")).toBeInTheDocument();
+    expect(screen.getByText("9.0")).toBeInTheDocument();
+    expect(screen.getByText("累計用電")).toBeInTheDocument();
+    expect(screen.getByText("0.123")).toBeInTheDocument();
+    bulbView.unmount();
+
+    const tvView = render(
+      <TVControl
+        power={true}
+        onPowerChange={vi.fn()}
+        tvState={{
+          device_id: "tv-1",
+          power: true,
+          volume: 40,
+          muted: false,
+          input: "HDMI1",
+          playback: "playing",
+          power_w: 82.0,
+          energy_kwh: 0.456,
+        }}
+        submit={vi.fn()}
+        busy={false}
+      />,
+    );
+    expect(screen.getByText("即時功率")).toBeInTheDocument();
+    expect(screen.getByText("82.0")).toBeInTheDocument();
+    expect(screen.getByText("0.456")).toBeInTheDocument();
+    tvView.unmount();
+
+    const fetchMock = vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+      if (url.endsWith("/api/curtain/status")) {
+        return new Response(
+          JSON.stringify({ device_id: "curtain-1", position: 50, target: 100, status: "moving", power_w: 30.0, energy_kwh: 0.015 }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      if (url.endsWith("/api/energy")) {
+        return new Response(
+          JSON.stringify({
+            incremental_cost: 12.34,
+            total_power_w: 121.0,
+            devices: [
+              { device_id: "ac-1", power_w: 0, today_kwh: 0, today_cost: 0, month_kwh: 0, month_cost: 0 },
+              { device_id: "washer-1", power_w: 0, today_kwh: 0, today_cost: 0, month_kwh: 0, month_cost: 0 },
+              { device_id: "bulb-1", power_w: 9.0, today_kwh: 0.123, today_cost: 0.74, month_kwh: 0.123, month_cost: 0.74 },
+              { device_id: "tv-1", power_w: 82.0, today_kwh: 0.456, today_cost: 2.74, month_kwh: 0.456, month_cost: 2.74 },
+              { device_id: "curtain-1", power_w: 30.0, today_kwh: 0.015, today_cost: 0.09, month_kwh: 0.015, month_cost: 0.09 },
+            ],
+            tasks: [],
+            samples: [
+              { device_id: "bulb-1", observed_at: "2026-10-18T06:00:00Z", power_w: 9.0 },
+              { device_id: "tv-1", observed_at: "2026-10-18T06:00:00Z", power_w: 82.0 },
+              { device_id: "curtain-1", observed_at: "2026-10-18T06:00:01Z", power_w: 30.0 },
+            ],
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      return new Response("[]", { status: 200, headers: { "Content-Type": "application/json" } });
+    });
+
+    const curtainView = render(
+      <CurtainControl
+        initialStatus={{ device_id: "curtain-1", position: 50, target: 100, status: "moving", power_w: 30.0, energy_kwh: 0.015 }}
+        initialSchedules={[]}
+        submit={vi.fn()}
+        busy={false}
+      />,
+    );
+    expect(screen.getByText("即時功率")).toBeInTheDocument();
+    expect(screen.getByText("30.0")).toBeInTheDocument();
+    expect(screen.getByText("0.015")).toBeInTheDocument();
+    curtainView.unmount();
+
+    const energyView = render(<EnergyView />);
+    expect(await screen.findByText("NT$ 12.34")).toBeInTheDocument();
+    expect(screen.getByText("各設備用電")).toBeInTheDocument();
+    expect(screen.getByText("智慧燈泡")).toBeInTheDocument();
+    expect(screen.getByText("82.0 W")).toBeInTheDocument();
+    expect(screen.getByText("30.0 W")).toBeInTheDocument();
+    energyView.unmount();
+    fetchMock.mockRestore();
+  });
+
+  it("shows a dash when the energy costs cannot be priced", async () => {
+    const fetchMock = vi.spyOn(globalThis, "fetch").mockImplementation(async () =>
+      new Response(
+        JSON.stringify({
+          incremental_cost: null,
+          total_power_w: 9.0,
+          devices: [{ device_id: "bulb-1", power_w: 9.0, today_kwh: 0.1, today_cost: null, month_kwh: 0.2, month_cost: null }],
+          tasks: [],
+          samples: [],
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      ),
+    );
+    const view = render(<EnergyView />);
+    expect(await screen.findByText("智慧燈泡")).toBeInTheDocument();
+    expect(screen.queryByText(/NT\$/)).not.toBeInTheDocument();
+    expect(screen.getAllByText("—").length).toBeGreaterThanOrEqual(2);
+    view.unmount();
+    fetchMock.mockRestore();
   });
 });

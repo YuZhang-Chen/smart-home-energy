@@ -1,5 +1,5 @@
 """Versioned Taipower residential incremental estimates, never full bills."""
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from hashlib import sha256
 from pathlib import Path
 import json
@@ -182,14 +182,131 @@ def estimate_incremental_cost(snapshot, segments):
     return time_cost
 
 
-def household_estimate(repo, fallback=None):
-    """Price the combined approved load once, avoiding independent-tier sums."""
+def _taipei_windows(now=None):
+    """Return (today_start, tomorrow_start, month_start, next_month_start) in Taipei time."""
+    local_now = aware(now or utcnow()).astimezone(TAIPEI)
+    today = local_now.replace(hour=0, minute=0, second=0, microsecond=0)
+    month = today.replace(day=1)
+    next_month = (month.replace(day=28) + timedelta(days=4)).replace(day=1)
+    return today, today + timedelta(days=1), month, next_month
+
+
+def _metered_rows(repo, since=None, until=None, device_id=None):
+    """Read hourly device_energy buckets, filtered in SQL to [since, until)."""
+    clauses, params = [], []
+    if since is not None:
+        # Floor to the hour so the bucket containing `since` is included (bucket keys have no microseconds).
+        clauses.append("bucket_start >= ?")
+        params.append(aware(since).astimezone(UTC).replace(minute=0, second=0, microsecond=0).isoformat())
+    if until is not None:
+        clauses.append("bucket_start < ?")
+        params.append(aware(until).astimezone(UTC).isoformat())
+    if device_id is not None:
+        clauses.append("device_id = ?")
+        params.append(device_id)
+    where = f" WHERE {' AND '.join(clauses)}" if clauses else ""
+    with repo.transaction() as db:
+        rows = db.execute(f"SELECT device_id, bucket_start, energy_kwh FROM device_energy{where} ORDER BY bucket_start", params).fetchall()
+    return [(device, datetime.fromisoformat(bucket), kwh) for device, bucket, kwh in rows if kwh > 0]
+
+
+def metered_segments(repo, since=None, until=None, device_id=None):
+    """Return non-task metered usage as (bucket_start, 3600, avg_power_w) segments.
+
+    Buckets are whole UTC hours; Taipei day and month boundaries are whole hours too,
+    so a since/until on those boundaries selects whole buckets.
+    """
+    segments = [(start, 3600.0, kwh * 1000) for _, start, kwh in _metered_rows(repo, since, until, device_id)]
+    if since is None and until is None:
+        return segments
+    # Pro-rate partial buckets when a bound is not on an hour boundary.
+    lower = since if since is not None else datetime.min.replace(tzinfo=UTC)
+    upper = until if until is not None else datetime.max.replace(tzinfo=UTC)
+    return list(_clip_segments(segments, lower, upper))
+
+
+def _clip_segments(segments, since, until):
+    since_dt, until_dt = aware(since), aware(until)
+    for start, seconds, power in segments:
+        s = aware(start)
+        e = s + timedelta(seconds=seconds)
+        s, e = max(s, since_dt), min(e, until_dt)
+        dur = (e - s).total_seconds()
+        if dur > 0 and power >= 0:
+            yield s, dur, power
+
+
+def _safe_segment_cost(tariff, segments):
+    """Price segments, or return None when the tariff cannot price them (e.g. no baseline kWh)."""
+    segs = list(segments)
+    if not segs:
+        return 0.0
+    try:
+        if not tariff.official:
+            return tariff.segment_cost(segs)
+        snapshot = {**tariff.official, "reserved_segments": [], "reserved_kwh": {}}
+        filtered = []
+        for start, seconds, power in segs:
+            end = start + timedelta(seconds=seconds)
+            cursor = start
+            while cursor < end:
+                local = cursor.astimezone(TAIPEI)
+                next_month = (local.replace(day=28, hour=0, minute=0, second=0, microsecond=0) + timedelta(days=4)).replace(day=1)
+                stop = min(end, next_month)
+                if local.strftime("%Y-%m") not in snapshot["baseline_kwh"]:
+                    return None
+                filtered.append((cursor, (stop - cursor).total_seconds(), power))
+                cursor = stop
+        return estimate_incremental_cost(snapshot, filtered)
+    except (ValueError, KeyError):
+        return None
+
+
+def device_usage_summary(repo, tariff, now=None):
+    """Return per-device live power_w and today/month kWh and NT$ cost (None when unpriceable)."""
+    from smart_home_energy.storage.repository import Task
+    from smart_home_energy.core.domain import decode
+
+    today, tomorrow, month, next_month = _taipei_windows(now)
+    with repo.transaction() as db:
+        tasks = [decode(Task, json.loads(row[0])) for row in db.execute("SELECT data FROM tasks ORDER BY rowid")]
+    approved_tasks = [t for t in tasks if t.status != "cancelled" and (t.approval or t.ac_approval)]
+    metered: dict[str, list] = {}
+    for device, start, kwh in _metered_rows(repo, month, next_month):
+        metered.setdefault(device, []).append((start, 3600.0, kwh * 1000))
+
+    summary = []
+    for device_id in ("ac-1", "washer-1", "bulb-1", "tv-1", "curtain-1"):
+        state = repo.device(device_id)
+        current_power = float(state.get("power_w", 0.0)) if state and state.get("power_w") is not None else 0.0
+        segs = [seg for task in approved_tasks if task.device_id == device_id for seg in task_segments(task, repo)]
+        segs.extend(metered.get(device_id, []))
+        today_segs = list(_clip_segments(segs, today, tomorrow))
+        month_segs = list(_clip_segments(segs, month, next_month))
+        summary.append({
+            "device_id": device_id,
+            "power_w": current_power,
+            "today_kwh": sum(seconds * power / 3_600_000 for _, seconds, power in today_segs),
+            "today_cost": _safe_segment_cost(tariff, today_segs),
+            "month_kwh": sum(seconds * power / 3_600_000 for _, seconds, power in month_segs),
+            "month_cost": _safe_segment_cost(tariff, month_segs),
+        })
+    return summary
+
+
+def household_estimate(repo, fallback=None, now=None):
+    """Price the combined approved load once, avoiding independent-tier sums.
+
+    Metered (non-task) device usage is limited to the current Taipei month.
+    """
     tariff = selected_tariff(repo, fallback)
     from smart_home_energy.storage.repository import Task
     from smart_home_energy.core.domain import decode
     with repo.transaction() as db:
         tasks = [decode(Task, json.loads(row[0])) for row in db.execute("SELECT data FROM tasks ORDER BY rowid")]
     usage = [segment for task in tasks if task.status != "cancelled" and (task.approval or task.ac_approval) for segment in task_segments(task, repo)]
+    _, _, month, next_month = _taipei_windows(now)
+    usage.extend(metered_segments(repo, month, next_month))
     if not tariff.official:
         return tariff.segment_cost(usage)
     snapshot = {**tariff.official, "reserved_segments": [], "reserved_kwh": {}}

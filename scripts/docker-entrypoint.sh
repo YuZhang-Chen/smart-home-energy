@@ -25,10 +25,12 @@ echo "[1/4] 啟動內建 Mosquitto MQTT Broker (${MQTT_HOST}:${MQTT_PORT})..."
 mosquitto -c /app/mosquitto/mosquitto.conf -d
 sleep 1
 
-echo "[2/4] 啟動虛擬設備 (AC / Washer / Bulb) 與背景控制服務 (Controller)..."
+echo "[2/4] 啟動虛擬設備 (AC / Washer / Bulb / Curtain / TV) 與背景控制服務 (Controller)..."
 python -m smart_home_energy.devices.ac.service > artifacts/runtime/ac.out.log 2> artifacts/runtime/ac.err.log &
 python -m smart_home_energy.devices.washer.service > artifacts/runtime/washer.out.log 2> artifacts/runtime/washer.err.log &
 python -m smart_home_energy.devices.bulb.service > artifacts/runtime/bulb.out.log 2> artifacts/runtime/bulb.err.log &
+python -m smart_home_energy.devices.curtain.service > artifacts/runtime/curtain.out.log 2> artifacts/runtime/curtain.err.log &
+python -m smart_home_energy.devices.tv.service > artifacts/runtime/tv.out.log 2> artifacts/runtime/tv.err.log &
 python -m smart_home_energy.control.washer_controller > artifacts/runtime/control.out.log 2> artifacts/runtime/control.err.log &
 
 echo "[3/4] 啟動 Copilot Runtime (127.0.0.1:${HEMS_COPILOT_RUNTIME_PORT})..."
