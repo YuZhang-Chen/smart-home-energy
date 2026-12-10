@@ -27,6 +27,7 @@ from smart_home_energy.agents.specialists.tv_agent import tv_session
 from smart_home_energy.devices.tv.service import get_status as get_tv_status
 from smart_home_energy.agents.specialists.curtain_agent import curtain_session
 from smart_home_energy.devices.curtain.service import get_status as get_curtain_status
+from smart_home_energy.devices.ac.domain import MAX_TARGET_C, MIN_TARGET_C
 from smart_home_energy.agents.specialists.fan_agent import fan_session
 from smart_home_energy.agents.specialists.robot_vacuum_agent import robot_vacuum_session
 
@@ -151,10 +152,12 @@ def explicit_ac_request(text):
 
     target_values = [
         float(value)
-        for value in re.findall(r"(?<!\d)(\d{1,2}(?:\.\d+)?)\s*(?:°\s*C|℃|度)(?!\w)", text, re.I)
+        for value in re.findall(r"(?<!\d)(\d+(?:\.\d+)?)\s*(?:°\s*C|℃|度)(?![A-Za-z0-9_])", text, re.I)
     ]
     if len(target_values) > 1:
         return None
+    if target_values and not (MIN_TARGET_C <= target_values[0] <= MAX_TARGET_C):
+        return {"invalid_target_c": target_values[0]}
 
     duration_values = []
     for match in re.finditer(
@@ -469,10 +472,12 @@ async def run_household(repo, event, hems, providers=None, monotonic=time.monoto
             results.append(result)
             status, message = result["status"], result["message"]
         elif is_explicit_fan_only_request(event.payload.get("text", "")):
+            budget.providers = configured_providers() if providers is None else providers
             result = await fan_session(repo, event, budget, run_id, root_id, report)
             results.append(result)
             status, message = result["status"], result["message"]
         elif is_explicit_robot_vacuum_only_request(event.payload.get("text", "")):
+            budget.providers = configured_providers() if providers is None else providers
             result = await robot_vacuum_session(repo, event, budget, run_id, root_id, report)
             results.append(result)
             status, message = result["status"], result["message"]
@@ -481,9 +486,31 @@ async def run_household(repo, event, hems, providers=None, monotonic=time.monoto
             results.append(result)
             status, message = result["status"], result["message"]
         elif (ac_target := explicit_ac_request(event.payload.get("text", ""))) is not None:
-            result = run_explicit_ac_request(repo, event, hems, run_id, root_id, ac_target, monotonic, report)
-            results.append(result)
-            status, message = result["status"], result["message"]
+            if "invalid_target_c" in ac_target:
+                invalid_val = float(ac_target["invalid_target_c"])
+                status = "needs_details"
+                message = (
+                    f"冷氣可設定溫度為 {MIN_TARGET_C:g}–{MAX_TARGET_C:g}°C，"
+                    f"{invalid_val:g}°C 超出範圍，請重新指定溫度。"
+                )
+                child_run = AgentRun(
+                    uuid4().hex,
+                    event.event_id,
+                    status,
+                    "deterministic-ac-planner",
+                    0,
+                    monotonic() - started,
+                    message,
+                    run_id,
+                    "ac-1",
+                    "AC Agent",
+                )
+                repo.record_run(child_run)
+                results.append(encode(child_run))
+            else:
+                result = run_explicit_ac_request(repo, event, hems, run_id, root_id, ac_target, monotonic, report)
+                results.append(result)
+                status, message = result["status"], result["message"]
         else:
             budget.providers = configured_providers() if providers is None else providers
             if not budget.providers and is_explicit_tv_only_request(event.payload.get("text", "")):
