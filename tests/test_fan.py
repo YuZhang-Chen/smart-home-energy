@@ -7,7 +7,7 @@ import unittest
 
 from smart_home_energy.control.fan_controller import FanController
 from smart_home_energy.devices.fan.domain import FAN_ID, FanCommand
-from smart_home_energy.devices.fan.service import VirtualFan
+from smart_home_energy.devices.fan.service import VirtualFan, parse_fan_command
 from smart_home_energy.storage.repository import Repository
 
 
@@ -125,6 +125,20 @@ class FanTests(unittest.TestCase):
         rows = [r for r in self.repo.records("device_energy", limit=50) if r["device_id"] == FAN_ID]
         self.assertTrue(rows)
         self.assertAlmostEqual(sum(r["energy_kwh"] for r in rows), st.energy_kwh, places=6)
+
+    def test_parse_fan_command_table(self):
+        cases = [
+            ("先不要開電風扇", {"power": True, "speed": 2}, {"power": False}),
+            ("先不要開電風扇", {"power": False, "speed": 2}, {"no_op": True}),
+            ("風扇開大一點", {"power": True, "speed": 2}, {"speed": 3}),
+            ("fan off", {"power": True, "speed": 2}, {"power": False}),
+            ("風扇開大一點／fan off", {"power": True, "speed": 2}, {"conflict": True}),
+            ("隨便講講", {"power": False, "speed": 2}, {"unknown": True}),
+            ("電風扇調到 2 檔", {"power": False, "speed": 1}, {"speed": 2}),
+        ]
+        for text, current, expected in cases:
+            with self.subTest(text=text, current=current):
+                self.assertEqual(parse_fan_command(text, current), expected)
 
 
 if __name__ == "__main__":

@@ -149,12 +149,12 @@ export function EnergyView() {
           <span>主要耗電設備</span>
           <strong>
             {topDevice && ((topDevice.month_kwh ?? 0) > 0 || topDevice.power_w > 0)
-              ? topDevice.name
+              ? (topDevice.name ?? DEVICE_NAMES[topDevice.device_id] ?? topDevice.device_id)
               : "尚無耗電"}
           </strong>
           <small>
             {topDevice && ((topDevice.month_kwh ?? 0) > 0 || topDevice.power_w > 0)
-              ? `即時 ${topDevice.power_w.toFixed(1)} W · 占比 ${topDevice.share_percent.toFixed(1)}%`
+              ? `即時 ${Number(topDevice.power_w ?? 0).toFixed(1)} W · 占比 ${Number(topDevice.share_percent ?? 0).toFixed(1)}%`
               : "開啟任一設備後將自動統計"}
           </small>
         </article>
@@ -166,9 +166,9 @@ export function EnergyView() {
           <article className={`energy-device-card ${dev.power_w > 0 ? "is-active" : ""}`} key={dev.device_id}>
             <div className="energy-device-top">
               <div>
-                <strong>{dev.name}</strong>
+                <strong>{dev.name ?? DEVICE_NAMES[dev.device_id] ?? dev.device_id}</strong>
                 <span className="energy-device-status">
-                  {dev.status_text}
+                  {dev.status_text ?? ""}
                 </span>
               </div>
             </div>
@@ -176,7 +176,7 @@ export function EnergyView() {
             <div className="energy-device-metrics">
               <div>
                 <span>即時功率</span>
-                <b>{dev.power_w.toFixed(1)} W</b>
+                <b>{Number(dev.power_w ?? 0).toFixed(1)} W</b>
               </div>
               <div>
                 <span>本月用電</span>
@@ -192,10 +192,10 @@ export function EnergyView() {
               <div className="energy-share-track">
                 <div
                   className="energy-share-fill"
-                  style={{ width: `${Math.min(100, Math.max(0, dev.share_percent))}%` }}
+                  style={{ width: `${Math.min(100, Math.max(0, Number(dev.share_percent ?? 0)))}%` }}
                 />
               </div>
-              <span>{dev.share_percent.toFixed(1)}%</span>
+              <span>{Number(dev.share_percent ?? 0).toFixed(1)}%</span>
             </div>
           </article>
         ))}

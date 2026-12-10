@@ -8,6 +8,7 @@ import unittest
 
 from fastapi.testclient import TestClient
 
+from smart_home_energy.agents.specialists.robot_vacuum_agent import parse_robot_vacuum_command
 from smart_home_energy.control.robot_vacuum_controller import RobotVacuumController
 from smart_home_energy.core.config import HemsSettings
 from smart_home_energy.devices.robot_vacuum.domain import (
@@ -212,6 +213,21 @@ class RobotVacuumTests(unittest.TestCase):
         rows = [r for r in self.repo.records("device_energy", limit=50) if r["device_id"] == ROBOT_VACUUM_ID]
         self.assertTrue(rows)
         self.assertAlmostEqual(sum(r["energy_kwh"] for r in rows), st.energy_kwh, places=6)
+
+    def test_parse_robot_vacuum_command_table(self):
+        cases = [
+            ("掃地機器人電量多少？", {"query_only": True}),
+            ("充電好了嗎", {"query_only": True}),
+            ("掃地機器人現在在做什麼", {"query_only": True}),
+            ("幫我開始掃地", {"query_only": False, "action": "start"}),
+            ("用強力模式開始掃地", {"query_only": False, "action": "start", "mode": "strong"}),
+            ("讓掃地機器人回充電座", {"query_only": False, "action": "dock"}),
+            ("先不要掃地", {"no_op": True}),
+            ("開始掃地並馬上回充電座", {"conflict": True}),
+        ]
+        for text, expected in cases:
+            with self.subTest(text=text):
+                self.assertEqual(parse_robot_vacuum_command(text, None), expected)
 
 
 if __name__ == "__main__":
