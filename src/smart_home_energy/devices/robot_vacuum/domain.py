@@ -4,7 +4,7 @@ from datetime import datetime
 from math import isfinite
 from typing import Literal
 
-from smart_home_energy.core.domain import aware
+from smart_home_energy.core.domain import aware, number
 
 
 ROBOT_VACUUM_ID = "robot-vacuum-1"
@@ -107,6 +107,7 @@ class RobotVacuumState:
     progress: float = 0.0
     cleaned_area_m2: float = 0.0
     power_w: float = 0.0
+    energy_kwh: float = 0.0
 
     dock_connected: bool = True
 
@@ -160,6 +161,7 @@ class RobotVacuumState:
 
         if self.cleaned_area_m2 < 0 or self.power_w < 0:
             raise ValueError("清掃面積或功率不合法")
+        number(self.energy_kwh, "energy_kwh")
 
 
 def fresh(

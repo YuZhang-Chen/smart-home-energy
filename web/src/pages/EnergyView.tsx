@@ -9,8 +9,10 @@ interface EnergyDeviceItem {
   status_text: string;
   power_w: number;
   power_source: "measured" | "estimated";
-  energy_kwh: number;
-  cost: number;
+  today_kwh: number;
+  today_cost: number | null;
+  month_kwh: number;
+  month_cost: number | null;
   share_percent: number;
 }
 
@@ -23,7 +25,8 @@ interface EnergyTaskItem {
 }
 
 interface EnergyResponse {
-  incremental_cost: number;
+  incremental_cost: number | null;
+  total_power_w?: number;
   tasks: EnergyTaskItem[];
   samples: { device_id: string; observed_at: string; power_w?: number }[];
   tariff_info?: {
@@ -36,12 +39,25 @@ interface EnergyResponse {
     active_devices: number;
     total_devices: number;
     telemetry_kwh: number;
-    telemetry_cost: number;
+    telemetry_cost: number | null;
     warning: string | null;
   };
   devices?: EnergyDeviceItem[];
   power_series?: { at: string; power_w: number }[];
 }
+
+const DEVICE_NAMES: Record<string, string> = {
+  "ac-1": "冷氣",
+  "washer-1": "洗衣機",
+  "bulb-1": "智慧燈泡",
+  "tv-1": "智慧電視",
+  "curtain-1": "智慧窗簾",
+  "fan-1": "電風扇",
+  "robot-vacuum-1": "掃地機器人",
+};
+
+const formatCost = (value: number | null | undefined): string =>
+  value != null && Number.isFinite(value) ? `NT$ ${value.toFixed(2)}` : "—";
 
 export function EnergyView() {
   const { value, error } = useResource<EnergyResponse>("/api/energy");
@@ -75,7 +91,7 @@ export function EnergyView() {
   const topDevice = useMemo(() => {
     if (devices.length === 0) return null;
     return [...devices].sort(
-      (a, b) => b.energy_kwh - a.energy_kwh || b.power_w - a.power_w,
+      (a, b) => (b.month_kwh ?? 0) - (a.month_kwh ?? 0) || b.power_w - a.power_w,
     )[0];
   }, [devices]);
 
@@ -91,7 +107,7 @@ export function EnergyView() {
         <div>
           <h1>用電紀錄與電費整合</h1>
           <p className="system-intro">
-            整合全屋 7 台設備的即時功率、遙測累計用電與已核准排程任務電費估算。
+            整合全屋 7 台設備的即時功率、本月計量用電與家庭增量電費估算。
           </p>
         </div>
         {tariffInfo && (
@@ -108,7 +124,7 @@ export function EnergyView() {
         <article className="system-card energy-kpi">
           <span>全屋即時總功率</span>
           <strong>
-            {Number(summary?.total_power_w ?? 0).toFixed(1)} <small>W</small>
+            {Number(summary?.total_power_w ?? value?.total_power_w ?? 0).toFixed(1)} <small>W</small>
           </strong>
           <small>
             {summary?.active_devices ?? 0} / {summary?.total_devices ?? 7} 台設備耗電中
@@ -116,24 +132,28 @@ export function EnergyView() {
         </article>
 
         <article className="system-card energy-kpi energy-total">
-          <span>遙測累計用電與電費</span>
-          <strong>NT$ {Number(summary?.telemetry_cost ?? 0).toFixed(2)}</strong>
+          <span>本月累計用電與電費</span>
+          <strong>{formatCost(summary?.telemetry_cost)}</strong>
           <small>
             累計 {Number(summary?.telemetry_kwh ?? 0).toFixed(4)} kWh（全屋 7 台設備）
           </small>
         </article>
 
         <article className="system-card energy-kpi">
-          <span>已核准排程任務增量費用</span>
-          <strong>NT$ {Number(value?.incremental_cost ?? 0).toFixed(2)}</strong>
-          <small>冷氣／洗衣機核准排程估算（非實際帳單）</small>
+          <span>家庭增量費用估算</span>
+          <strong>{formatCost(value?.incremental_cost)}</strong>
+          <small>含已核准排程與本月設備計量（非實際帳單）</small>
         </article>
 
         <article className="system-card energy-kpi">
           <span>主要耗電設備</span>
-          <strong>{topDevice && (topDevice.energy_kwh > 0 || topDevice.power_w > 0) ? topDevice.name : "尚無耗電"}</strong>
+          <strong>
+            {topDevice && ((topDevice.month_kwh ?? 0) > 0 || topDevice.power_w > 0)
+              ? topDevice.name
+              : "尚無耗電"}
+          </strong>
           <small>
-            {topDevice && (topDevice.energy_kwh > 0 || topDevice.power_w > 0)
+            {topDevice && ((topDevice.month_kwh ?? 0) > 0 || topDevice.power_w > 0)
               ? `即時 ${topDevice.power_w.toFixed(1)} W · 占比 ${topDevice.share_percent.toFixed(1)}%`
               : "開啟任一設備後將自動統計"}
           </small>
@@ -159,12 +179,12 @@ export function EnergyView() {
                 <b>{dev.power_w.toFixed(1)} W</b>
               </div>
               <div>
-                <span>累計用電</span>
-                <b>{dev.energy_kwh.toFixed(4)} kWh</b>
+                <span>本月用電</span>
+                <b>{(dev.month_kwh ?? 0).toFixed(4)} kWh</b>
               </div>
               <div>
-                <span>估算電費</span>
-                <b>NT$ {dev.cost.toFixed(2)}</b>
+                <span>本月電費</span>
+                <b>{formatCost(dev.month_cost)}</b>
               </div>
             </div>
 
@@ -220,7 +240,7 @@ export function EnergyView() {
             const p = t.ac_plan ?? t.plan;
             return (
               <div className="table-row" key={t.task_id}>
-                <span>{t.device_id === "ac-1" ? "冷氣" : "洗衣機"}</span>
+                <span>{DEVICE_NAMES[t.device_id] ?? t.device_id}</span>
                 <span>{t.status}</span>
                 <span>{p ? `${p.energy_kwh.toFixed(3)} kWh` : "—"}</span>
                 <span>{p ? `NT$ ${p.cost.toFixed(2)}` : "—"}</span>

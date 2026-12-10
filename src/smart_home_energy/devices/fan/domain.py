@@ -2,9 +2,8 @@
 
 from dataclasses import dataclass
 from datetime import datetime
-import math
 
-from smart_home_energy.core.domain import aware
+from smart_home_energy.core.domain import aware, number
 
 
 FAN_ID = "fan-1"
@@ -110,7 +109,8 @@ class FanState:
     mode: str = "normal"
     timer_minutes: int = 0
     timer_ends_at: datetime | None = None
-    power_watts: float = 0.0
+    power_w: float = 0.0
+    energy_kwh: float = 0.0
     last_command_id: str | None = None
     action_id: str | None = None
     fault: str | None = None
@@ -133,5 +133,5 @@ class FanState:
             raise ValueError("電風扇模式不合法")
         if type(self.timer_minutes) is not int or self.timer_minutes < 0:
             raise ValueError("電風扇定時時間不合法")
-        if type(self.power_watts) not in (int, float) or not math.isfinite(self.power_watts) or self.power_watts < 0:
-            raise ValueError("電風扇功率數值不合法")
+        number(self.power_w, "power_w")
+        number(self.energy_kwh, "energy_kwh")

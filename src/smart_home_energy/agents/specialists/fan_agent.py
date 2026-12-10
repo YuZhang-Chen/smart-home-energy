@@ -155,7 +155,7 @@ async def fan_session(repo, event, budget, parent_id, root_id, progress=None):
             osc_label = "擺頭中" if current.get("oscillate") else "固定方向"
             return (
                 "completed",
-                f"客廳電風扇目前為{power_label}，風速 {current.get('speed', 2)} 檔，{osc_label}，模式 {current.get('mode', 'normal')}，即時功率 {current.get('power_watts', 0)}W。",
+                f"客廳電風扇目前為{power_label}，風速 {current.get('speed', 2)} 檔，{osc_label}，模式 {current.get('mode', 'normal')}，即時功率 {current.get('power_w', 0)}W。",
             )
         if not context.get("fresh"):
             return "needs_details", "目前沒有收到新鮮的電風扇狀態，尚未送出指令；請確認電風扇與 MQTT／Matter 連線。"

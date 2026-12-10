@@ -27,9 +27,11 @@ from smart_home_energy.devices.robot_vacuum.domain import (
 )
 from smart_home_energy.devices.washer.service import WasherTransport
 from smart_home_energy.storage.repository import Repository
+from smart_home_energy.transport.simulator import integrate_energy
 
 
 RETURN_SECONDS = 12.0
+MAX_INTEGRATION_SECONDS = 60.0
 
 DRAIN_RATES: dict[str, float] = {
     "quiet": 0.025,
@@ -94,9 +96,13 @@ class VirtualRobotVacuum:
         real = aware(real or utcnow())
 
         with self.repo.transaction():
-            elapsed = max(
-                0.0,
-                min(5.0, (real - self._last_tick).total_seconds()),
+            raw_elapsed = (real - self._last_tick).total_seconds()
+            elapsed = max(0.0, min(5.0, raw_elapsed))
+            energy_elapsed = (real - self.state.observed_at).total_seconds()
+            delta_kwh = (
+                integrate_energy(self.state.power_w, energy_elapsed)
+                if 0 < energy_elapsed <= MAX_INTEGRATION_SECONDS
+                else 0.0
             )
             self._last_tick = real
 
@@ -105,6 +111,7 @@ class VirtualRobotVacuum:
                 sequence=self.state.sequence + 1,
                 observed_at=real,
                 updated_at=real,
+                energy_kwh=self.state.energy_kwh + delta_kwh,
             )
 
             # Cleaning

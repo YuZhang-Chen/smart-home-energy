@@ -220,7 +220,7 @@ export default function FanControl({
     }
   };
 
-  const watts = fanState?.power_watts ?? 0;
+  const watts = fanState?.power_w ?? 0;
 
   return (
     <div className="tv-control">

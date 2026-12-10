@@ -267,7 +267,8 @@ export interface FanState {
   mode: "normal" | "natural" | "sleep";
   timer_minutes: number;
   timer_ends_at?: string | null;
-  power_watts: number;
+  power_w: number;
+  energy_kwh?: number;
   observed_at: string;
   boot_id?: string;
   state_version?: number;
@@ -288,6 +289,7 @@ export interface RobotVacuumState {
   progress: number;
   cleaned_area_m2: number;
   power_w: number;
+  energy_kwh?: number;
   dock_connected: boolean;
   observed_at: string;
   updated_at: string;

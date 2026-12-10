@@ -20,6 +20,9 @@ from smart_home_energy.devices.fan.domain import (
 )
 from smart_home_energy.devices.washer.service import WasherTransport
 from smart_home_energy.storage.repository import Repository
+from smart_home_energy.transport.simulator import integrate_energy
+
+MAX_INTEGRATION_SECONDS = 60.0
 
 
 class VirtualFan:
@@ -28,6 +31,9 @@ class VirtualFan:
         real = real or utcnow()
         previous = repo.meta("fan_state")
         if previous:
+            if isinstance(previous, dict) and "power_watts" in previous and "power_w" not in previous:
+                previous = {k: v for k, v in previous.items() if k != "power_watts"}
+                previous["power_w"] = float(repo.meta("fan_state").get("power_watts", 0.0))
             state = decode(FanState, previous)
             watts = calculate_fan_watts(state.power, state.speed, state.oscillate)
             self.state = replace(
@@ -35,7 +41,7 @@ class VirtualFan:
                 boot_id=uuid4().hex,
                 sequence=0,
                 observed_at=real,
-                power_watts=watts,
+                power_w=watts,
             )
         else:
             self.state = FanState(uuid4().hex, 0, real)
@@ -46,7 +52,14 @@ class VirtualFan:
         real = real or utcnow()
         with self.repo.transaction():
             seq = self.state.sequence + 1
-            state = replace(self.state, sequence=seq, observed_at=real)
+            elapsed = (real - self.state.observed_at).total_seconds()
+            delta_kwh = integrate_energy(self.state.power_w, elapsed) if 0 < elapsed <= MAX_INTEGRATION_SECONDS else 0.0
+            state = replace(
+                self.state,
+                sequence=seq,
+                observed_at=real,
+                energy_kwh=self.state.energy_kwh + delta_kwh,
+            )
 
             if state.power and state.timer_ends_at is not None:
                 remaining_sec = (state.timer_ends_at - real).total_seconds()
@@ -56,7 +69,7 @@ class VirtualFan:
                         power=False,
                         timer_minutes=0,
                         timer_ends_at=None,
-                        power_watts=0.0,
+                        power_w=0.0,
                         state_version=state.state_version + 1,
                     )
                 else:
@@ -69,12 +82,12 @@ class VirtualFan:
                 state = replace(
                     state,
                     speed=dynamic_speed,
-                    power_watts=calculate_fan_watts(True, dynamic_speed, state.oscillate),
+                    power_w=calculate_fan_watts(True, dynamic_speed, state.oscillate),
                 )
             else:
                 state = replace(
                     state,
-                    power_watts=calculate_fan_watts(state.power, state.speed, state.oscillate),
+                    power_w=calculate_fan_watts(state.power, state.speed, state.oscillate),
                 )
 
             self.state = state
@@ -149,7 +162,7 @@ class VirtualFan:
                         mode=target_mode,
                         timer_minutes=target_timer_min,
                         timer_ends_at=target_timer_end,
-                        power_watts=watts,
+                        power_w=watts,
                         state_version=self.state.state_version + 1,
                         generation=command.generation,
                         last_command_id=command.command_id,
