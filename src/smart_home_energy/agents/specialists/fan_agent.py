@@ -117,18 +117,24 @@ FAN_SYSTEM = """你是 Fan Agent，專門負責控制客廳智慧電風扇 fan-1
 - 例如「切到自然風 / 睡眠風」：mode="natural" 或 "sleep"（正常風為 "normal"）。
 - 例如「定時 2 小時關機」：timer_minutes=120（範圍 0～480 分鐘）。
 - 例如「關閉電風扇」：power=false。
+- 「不要開／先不要開」代表目標是關閉（若目前已開啟設 power=false；若已關閉直接回覆維持關閉）。
+- 若同一句同時包含開啟／調大風速與關閉電風扇的矛盾要求，請以 {"ask":"<給使用者的具體問題，例如：同時收到開啟和關閉電風扇的要求，請問要開還是關？>"} 反問使用者，不得送出控制。
 
 工具呼叫格式：
 {"tool":"control_fan","arguments":{"device_id":"fan-1","power":true,"speed":3,"oscillate":true,"mode":"normal","timer_minutes":0},"summary":"簡短摘要"}
 （不需要修改的欄位請設為 null 或省略）
-若僅查詢電風扇狀態，可直接回傳：{"finish":"目前電風扇狀態說明"}
-若指令完全無法理解或資訊不足，回傳：{"ask":"具體問題"}
+若僅查詢電風扇狀態，可直接回傳：{"finish":"<給使用者的狀態回覆，例如：客廳電風扇目前開啟中，風速 2 檔，固定方向，功率 24W>"}
+若指令完全無法理解或資訊不足，回傳：{"ask":"<給使用者的具體問題，例如：請問要把電風扇開到幾檔，或是要關閉電風扇？>"}
 提交命令不代表設備已完成，必須等待設備回報確認狀態。不得控制 fan-1 以外的任何設備，不得回傳 Markdown 或 JSON 以外的文字。"""
 
 
 async def fan_session(repo, event, budget, parent_id, root_id, progress=None):
     """Run Fan Agent using the configured LLM provider with deterministic fallback when no model is configured."""
-    from smart_home_energy.agents.runtime import ProviderConfigurationError, ProviderUnavailable
+    from smart_home_energy.agents.runtime import (
+        ProviderConfigurationError,
+        ProviderUnavailable,
+        validate_agent_reply_text,
+    )
     from smart_home_energy.agents.mcp.server import MCPToolExecutionError, SmartHomeMCPServer
     from smart_home_energy.storage.repository import AgentRun
 
@@ -148,6 +154,12 @@ async def fan_session(repo, event, budget, parent_id, root_id, progress=None):
     def _run_deterministic(provider_label: str, summary_label: str, context: dict[str, Any]) -> tuple[str, str]:
         current = context.get("state") if isinstance(context.get("state"), dict) else None
         parsed = parse_fan_command(original_text, current)
+        if parsed.get("no_op"):
+            return "completed", "電風扇目前是關閉的，會維持關閉。"
+        if parsed.get("conflict"):
+            return "needs_details", "同時收到開啟和關閉電風扇的要求，請問要開還是關？"
+        if parsed.get("unknown"):
+            return "needs_details", "我不確定要怎麼調整電風扇，可以說：開／關、1–5 檔、擺頭、自然風。"
         if parsed.get("query_only"):
             if not current:
                 return "needs_details", "目前沒有收到電風扇狀態，請確認設備與連線。"
@@ -194,9 +206,7 @@ async def fan_session(repo, event, budget, parent_id, root_id, progress=None):
                     if not isinstance(action, dict):
                         raise ValueError("回覆須為 JSON 物件")
                     if set(action) in ({"ask"}, {"finish"}):
-                        text_out = action.get("ask", action.get("finish"))
-                        if not isinstance(text_out, str) or not text_out.strip():
-                            raise ValueError("結果不可為空白")
+                        text_out = validate_agent_reply_text(action.get("ask", action.get("finish")))
                         status = "needs_details" if "ask" in action else "completed"
                         message = text_out
                         break

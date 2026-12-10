@@ -17,6 +17,8 @@ MIN_POWER_W = 100.0
 MAX_POWER_W = 1200.0
 POWER_GAIN_W_PER_C = 300.0
 DEFAULT_COOLING_SECONDS = 600.0
+MIN_TARGET_C = 16.0
+MAX_TARGET_C = 30.0
 
 
 @dataclass(frozen=True)
@@ -42,8 +44,8 @@ class ACConstraints:
         number(self.warming_seconds, "回溫時間常數", 1)
         number(self.cooling_seconds, "降溫時間常數", 1)
 
-        if not 16 <= self.minimum_c <= self.target_c <= self.maximum_c <= 30 or self.minimum_c >= self.maximum_c:
-            raise ValueError("冷氣目標及舒適範圍須介於 16–30°C")
+        if not MIN_TARGET_C <= self.minimum_c <= self.target_c <= self.maximum_c <= MAX_TARGET_C or self.minimum_c >= self.maximum_c:
+            raise ValueError(f"冷氣目標及舒適範圍須介於 {MIN_TARGET_C:g}–{MAX_TARGET_C:g}°C")
 
 
 @dataclass(frozen=True)

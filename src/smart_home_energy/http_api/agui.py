@@ -9,7 +9,7 @@ from typing import Any, Iterator
 from smart_home_energy.storage.repository import Repository
 
 THREAD_ID = "home"
-CARD_KINDS = {"task_card", "light_card", "tv_card", "curtain_card"}
+CARD_KINDS = {"task_card", "light_card", "tv_card", "curtain_card", "fan_card", "robot_vacuum_card"}
 
 
 def input_text(body: dict) -> tuple[str, str, str]:
@@ -86,6 +86,34 @@ def card_descriptor(payload: dict[str, Any]) -> dict[str, str]:
             "tool_name": "render_curtain_card",
             "arguments": json.dumps(args_obj, separators=(",", ":")),
             "tool_content": "窗簾狀態與排程以設備回報為準。",
+        }
+    if kind == "fan_card":
+        args_obj = {
+            "device_id": payload.get("device_id", "fan-1"),
+            "summary": payload.get("summary", ""),
+        }
+        if payload.get("request_id"):
+            args_obj["request_id"] = payload["request_id"]
+        return {
+            "kind": kind,
+            "tool_call_id": tool_id,
+            "tool_name": "render_fan_card",
+            "arguments": json.dumps(args_obj, separators=(",", ":")),
+            "tool_content": "電風扇動作狀態以設備回報為準。",
+        }
+    if kind == "robot_vacuum_card":
+        args_obj = {
+            "device_id": payload.get("device_id", "robot-vacuum-1"),
+            "summary": payload.get("summary", ""),
+        }
+        if payload.get("request_id"):
+            args_obj["request_id"] = payload["request_id"]
+        return {
+            "kind": kind,
+            "tool_call_id": tool_id,
+            "tool_name": "render_robot_vacuum_card",
+            "arguments": json.dumps(args_obj, separators=(",", ":")),
+            "tool_content": "掃地機器人動作狀態以設備回報為準。",
         }
     raise ValueError(f"未知的卡片類型：{kind}")
 

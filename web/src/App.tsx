@@ -24,8 +24,10 @@ import { z } from "zod";
 import { useCommands, useHome } from "./hooks/useHome";
 import {
   CurtainActionCard,
+  FanActionCard,
   LightActionCard,
   ProposalCard,
+  RobotVacuumActionCard,
   TVActionCard,
   VoiceChatInput,
 } from "./components/assistant";
@@ -173,6 +175,36 @@ export default function App() {
     }),
     render: ({ parameters }) => (
       <CurtainActionCard
+        requestId={parameters.request_id}
+        summary={parameters.summary}
+        home={renderContext.current.home}
+      />
+    ),
+  }, []);
+  useRenderTool({
+    name: "render_fan_card",
+    parameters: z.object({
+      device_id: z.string().optional(),
+      request_id: z.string().optional(),
+      summary: z.string().optional(),
+    }),
+    render: ({ parameters }) => (
+      <FanActionCard
+        requestId={parameters.request_id}
+        summary={parameters.summary}
+        home={renderContext.current.home}
+      />
+    ),
+  }, []);
+  useRenderTool({
+    name: "render_robot_vacuum_card",
+    parameters: z.object({
+      device_id: z.string().optional(),
+      request_id: z.string().optional(),
+      summary: z.string().optional(),
+    }),
+    render: ({ parameters }) => (
+      <RobotVacuumActionCard
         requestId={parameters.request_id}
         summary={parameters.summary}
         home={renderContext.current.home}
@@ -478,7 +510,9 @@ export default function App() {
 
 export {
   CurtainActionCard,
+  FanActionCard,
   LightActionCard,
   ProposalCard,
+  RobotVacuumActionCard,
   TVActionCard,
 };

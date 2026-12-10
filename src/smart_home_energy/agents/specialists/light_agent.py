@@ -7,7 +7,11 @@ import re
 from hashlib import sha256
 from uuid import uuid4
 
-from smart_home_energy.agents.runtime import ProviderUnavailable, ProviderConfigurationError
+from smart_home_energy.agents.runtime import (
+    ProviderConfigurationError,
+    ProviderUnavailable,
+    validate_agent_reply_text,
+)
 from smart_home_energy.control.bulb_controller import fresh
 from smart_home_energy.devices.bulb.domain import BulbState, kelvin_to_mired, percent_to_level
 from smart_home_energy.core.domain import decode, utcnow
@@ -514,9 +518,9 @@ LIGHT_SYSTEM = """你是 Light Agent，只能處理客廳智慧燈泡 bulb-1。
 }
 
 若資訊不足或設備狀態不新鮮：
-{"ask": "具體問題"}
+{"ask": "<給使用者的具體問題，例如：請問要將客廳燈調整到多少亮度或什麼色溫？>"}
 
-若使用者詢問目前自動照明規則、或詢問為什麼燈泡自動開關／被手動暫停，請依據 tool_result.automation 的內容以 {"finish": "說明"} 回答，並提醒使用者若需啟用、停用或修改時段，可至「偏好設定 › 自動照明」調整；Light Agent 不能建立或修改自動規則。
+若使用者詢問目前自動照明規則、或詢問為什麼燈泡自動開關／被手動暫停，請依據 tool_result.automation 的內容以 {"finish": "<給使用者的具體說明，例如：目前自動照明為啟用中，夜間自動開啟 40% 暖光>"} 回答，並提醒使用者若需啟用、停用或修改時段，可至「偏好設定 › 自動照明」調整；Light Agent 不能建立或修改自動規則。
 
 重要規則：
 1. arguments 必須是 JSON 物件。
@@ -695,12 +699,10 @@ async def light_session(
                     if not isinstance(action, dict):
                         raise ValueError("回覆須為 JSON 物件")
 
-                    if (
-                        set(action) == {"ask"}
-                        and isinstance(action["ask"], str)
-                    ):
-                        status = "needs_details"
-                        message = action["ask"]
+                    if set(action) in ({"ask"}, {"finish"}):
+                        text_out = validate_agent_reply_text(action.get("ask", action.get("finish")))
+                        status = "needs_details" if "ask" in action else "completed"
+                        message = text_out
                         break
 
                     if (

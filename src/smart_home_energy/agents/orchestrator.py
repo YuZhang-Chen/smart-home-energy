@@ -11,7 +11,11 @@ from hashlib import sha256
 from uuid import uuid4
 
 from smart_home_energy.agents.runtime import (
-    SharedBudget, configured_providers, ProviderUnavailable, ProviderConfigurationError,
+    SharedBudget,
+    configured_providers,
+    ProviderUnavailable,
+    ProviderConfigurationError,
+    validate_agent_reply_text,
 )
 from smart_home_energy.agents.specialists.washer_agent import SYSTEM
 from smart_home_energy.agents.tools.device_tools import DeviceTools
@@ -27,6 +31,7 @@ from smart_home_energy.agents.specialists.tv_agent import tv_session
 from smart_home_energy.devices.tv.service import get_status as get_tv_status
 from smart_home_energy.agents.specialists.curtain_agent import curtain_session
 from smart_home_energy.devices.curtain.service import get_status as get_curtain_status
+from smart_home_energy.devices.ac.domain import MAX_TARGET_C, MIN_TARGET_C
 from smart_home_energy.agents.specialists.fan_agent import fan_session
 from smart_home_energy.agents.specialists.robot_vacuum_agent import robot_vacuum_session
 
@@ -35,7 +40,7 @@ AC_CONTRACTS = {"get_device_context": {}, "get_task_state": {}, "find_plan": {"c
                 "prepare_default_plan": {"duration_minutes": "number|null", "target_c": "number|null"},
                 "validate_plan": {"plan": "ACPlan"}, "propose_plan": {"plan": "ACPlan", "expected_version": "integer"}}
 AC_SYSTEM = """你是 AC Agent，以繁體中文工作。每回合只回一個 JSON 物件。
-工具格式 {"tool":"name","arguments":{},"summary":"簡短摘要"}；補問 {"ask":"問題"}；查核結束 {"finish":"結果"}。
+工具格式 {"tool":"name","arguments":{},"summary":"簡短摘要"}；補問 {"ask":"<給使用者的具體問題，例如：請問希望何時完成？>"}；查核結束 {"finish":"<給使用者的具體回覆內容>"}。
 先查 get_device_context。日期採 Asia/Taipei，工具使用含時區 ISO。
 ACConstraints={start:ISO,end:ISO,target_c:27,minimum_c:26,maximum_c:28,ambient_c:32,warming_seconds:1800,device_id:"ac-1"}。
 使用者已同意使用常用偏好。只說開冷氣、很熱、馬上開或沒指定開始時間時，呼叫 prepare_default_plan，省略參數即採偏好（預設27°C、一小時），確認後才開始計時，不補問起訖。明確指定運轉分鐘或目標溫度則傳入該參數。
@@ -70,9 +75,7 @@ async def device_session(repo, event, task, budget, parent_id):
                 if "tool" in action and "summary" not in action:
                     action["summary"] = f"執行 {action['tool']}"
                 if set(action) in ({"ask"}, {"finish"}):
-                    message = action.get("ask", action.get("finish"))
-                    if not isinstance(message, str) or not message.strip():
-                        raise ValueError("結果不可為空白")
+                    message = validate_agent_reply_text(action.get("ask", action.get("finish")))
                     status = "needs_details" if "ask" in action else "completed"
                     break
                 if set(action) != {"tool", "arguments", "summary"} or not isinstance(action["summary"], str):
@@ -151,10 +154,12 @@ def explicit_ac_request(text):
 
     target_values = [
         float(value)
-        for value in re.findall(r"(?<!\d)(\d{1,2}(?:\.\d+)?)\s*(?:°\s*C|℃|度)(?!\w)", text, re.I)
+        for value in re.findall(r"(?<!\d)(\d+(?:\.\d+)?)\s*(?:°\s*C|℃|度)(?![A-Za-z0-9_])", text, re.I)
     ]
     if len(target_values) > 1:
         return None
+    if target_values and not (MIN_TARGET_C <= target_values[0] <= MAX_TARGET_C):
+        return {"invalid_target_c": target_values[0]}
 
     duration_values = []
     for match in re.finditer(
@@ -469,10 +474,12 @@ async def run_household(repo, event, hems, providers=None, monotonic=time.monoto
             results.append(result)
             status, message = result["status"], result["message"]
         elif is_explicit_fan_only_request(event.payload.get("text", "")):
+            budget.providers = configured_providers() if providers is None else providers
             result = await fan_session(repo, event, budget, run_id, root_id, report)
             results.append(result)
             status, message = result["status"], result["message"]
         elif is_explicit_robot_vacuum_only_request(event.payload.get("text", "")):
+            budget.providers = configured_providers() if providers is None else providers
             result = await robot_vacuum_session(repo, event, budget, run_id, root_id, report)
             results.append(result)
             status, message = result["status"], result["message"]
@@ -481,9 +488,31 @@ async def run_household(repo, event, hems, providers=None, monotonic=time.monoto
             results.append(result)
             status, message = result["status"], result["message"]
         elif (ac_target := explicit_ac_request(event.payload.get("text", ""))) is not None:
-            result = run_explicit_ac_request(repo, event, hems, run_id, root_id, ac_target, monotonic, report)
-            results.append(result)
-            status, message = result["status"], result["message"]
+            if "invalid_target_c" in ac_target:
+                invalid_val = float(ac_target["invalid_target_c"])
+                status = "needs_details"
+                message = (
+                    f"冷氣可設定溫度為 {MIN_TARGET_C:g}–{MAX_TARGET_C:g}°C，"
+                    f"{invalid_val:g}°C 超出範圍，請重新指定溫度。"
+                )
+                child_run = AgentRun(
+                    uuid4().hex,
+                    event.event_id,
+                    status,
+                    "deterministic-ac-planner",
+                    0,
+                    monotonic() - started,
+                    message,
+                    run_id,
+                    "ac-1",
+                    "AC Agent",
+                )
+                repo.record_run(child_run)
+                results.append(encode(child_run))
+            else:
+                result = run_explicit_ac_request(repo, event, hems, run_id, root_id, ac_target, monotonic, report)
+                results.append(result)
+                status, message = result["status"], result["message"]
         else:
             budget.providers = configured_providers() if providers is None else providers
             if not budget.providers and is_explicit_tv_only_request(event.payload.get("text", "")):
@@ -505,7 +534,7 @@ async def run_household(repo, event, hems, providers=None, monotonic=time.monoto
 若設備已有待補充、待核准或未啟動任務，修改同設備必須傳 task_id 與 expected_version，不新增第二個任務；未提及的設備保持原樣。缺正式費率基準等必要資訊才補問，向使用者說明需要哪個月份、多少度，不要求填JSON。
 task_id 只能取自 get_home_state.tasks 的未完成任務；設備回報可能仍帶有上次已結束的行程，不能當成目前任務。tasks 沒有該設備時（以及 bulb-1、tv-1、curtain-1、fan-1、robot-vacuum-1），委派請省略 task_id 和 expected_version。
 先 get_home_state 再 delegate_tasks。每個設備最多一個子工作；Main Agent 不直接核准、不直接控制設備、不自行計算費用。
-僅查詢（如電價、設備狀態）可在取得 get_home_state 後回傳 {"finish":"具體繁體中文回答內容"}（不可只寫「結果」二字）；若同時包含控制與查詢，先委派控制任務。資訊不足可 {"ask":"問題"}。"""
+僅查詢（如電價、設備狀態）可在取得 get_home_state 後回傳 {"finish":"<給使用者的具體繁體中文回答，例如：目前客廳冷氣待機中、電風扇 2 檔運轉>"}；若同時包含控制與查詢，先委派控制任務。資訊不足可 {"ask":"<給使用者的具體問題，例如：請問要調整哪一台設備？>"}。"""
                 mcp = SmartHomeMCPServer(repo, hems)
                 messages = [{"role": "system", "content": system}, {"role": "user", "content": event.payload["text"]}]
                 while True:
@@ -523,9 +552,7 @@ task_id 只能取自 get_home_state.tasks 的未完成任務；設備回報可�
                         if "tool" in action and "summary" not in action:
                             action["summary"] = f"執行 {action['tool']}"
                         if set(action) in ({"ask"}, {"finish"}):
-                            message = action.get("ask", action.get("finish"))
-                            if not isinstance(message, str) or not message.strip() or message.strip() == "結果":
-                                raise ValueError("請回傳具體的繁體中文內容")
+                            message = validate_agent_reply_text(action.get("ask", action.get("finish")))
                             status = "needs_details" if "ask" in action else "completed"
                             break
                         if set(action) != {"tool", "arguments", "summary"} or not isinstance(action["arguments"], dict):

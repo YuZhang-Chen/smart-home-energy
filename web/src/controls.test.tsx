@@ -8,7 +8,14 @@ import {
 } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import App, { CurtainActionCard, LightActionCard, ProposalCard, TVActionCard } from "./App";
+import App, {
+  CurtainActionCard,
+  FanActionCard,
+  LightActionCard,
+  ProposalCard,
+  RobotVacuumActionCard,
+  TVActionCard,
+} from "./App";
 import { DiagnosticsView, EnergyView, SettingsView } from "./pages";
 import CurtainControl from "./components/devices/CurtainControl";
 import TVControl from "./components/devices/TVControl";
@@ -408,7 +415,7 @@ describe("accessible scene controls", () => {
     await user.click(await screen.findByRole("button", { name: /冷氣/ }));
     await screen.findByLabelText("開始時間");
     const list = screen.getByRole("region", { name: "客廳設備清單" });
-    expect(list.querySelectorAll("button")).toHaveLength(6);
+    expect(list.querySelectorAll("button")).toHaveLength(7);
     expect(
       screen.queryByRole("button", { name: /智慧插座/ }),
     ).not.toBeInTheDocument();
@@ -434,14 +441,14 @@ describe("accessible scene controls", () => {
     expect(screen.getByText("Curtain Agent")).toBeInTheDocument();
 
     await user.click(
-      screen.getByRole("button", { name: "電風扇 資訊展示" }),
+      screen.getByRole("button", { name: "電風扇 等待連線" }),
     );
     expect(screen.getByRole("heading", { name: "電風扇" })).toBeInTheDocument();
-    expect(screen.getByText(/尚未串接設備服務/)).toBeInTheDocument();
+    expect(screen.getByText("Fan Agent")).toBeInTheDocument();
     expect(screen.getByText("FAN")).toBeInTheDocument();
     expect(screen.getByText("客廳 · 右側")).toBeInTheDocument();
     expect(
-      screen.getByRole("button", { name: "電風扇 資訊展示" }),
+      screen.getByRole("button", { name: "電風扇 等待連線" }),
     ).toHaveAttribute("aria-pressed", "true");
   });
 
@@ -796,6 +803,64 @@ describe("TVControl Main Agent & durable request queue integration", () => {
     view.unmount();
   });
 
+  it("renders FanActionCard and RobotVacuumActionCard as clean status receipt cards", () => {
+    const home = {
+      ...fixture(),
+      devices: {
+        ...fixture().devices,
+        "fan-1": {
+          state: {
+            device_id: "fan-1" as const,
+            power: true,
+            speed: 2,
+            oscillate: true,
+            mode: "normal" as const,
+            timer_minutes: 0,
+            power_w: 28,
+            observed_at: stamp,
+          },
+          fresh: true,
+          active_task: null,
+          latest_task: null,
+        },
+        "robot-vacuum-1": {
+          state: {
+            device_id: "robot-vacuum-1" as const,
+            power: true,
+            status: "cleaning" as const,
+            mode: "strong" as const,
+            battery: 88,
+            progress: 35,
+            cleaned_area_m2: 12.5,
+            power_w: 42,
+            dock_connected: false,
+            observed_at: stamp,
+            updated_at: stamp,
+            fault: null,
+          },
+          fresh: true,
+          active_task: null,
+          latest_task: null,
+        },
+      },
+    };
+
+    const view = render(
+      <>
+        <FanActionCard summary="客廳電風扇已調至 2 檔" home={home} />
+        <RobotVacuumActionCard summary="掃地機器人已開始強力清掃" home={home} />
+      </>,
+    );
+
+    expect(screen.getByText(/開啟 · 2 檔 · 一般風 · 擺頭 · 28W/)).toBeInTheDocument();
+    expect(screen.getByText("客廳電風扇已調至 2 檔")).toBeInTheDocument();
+    expect(screen.getByText(/清掃中 · 強力模式 · 電量 88% · 進度 35%/)).toBeInTheDocument();
+    expect(screen.getByText("掃地機器人已開始強力清掃")).toBeInTheDocument();
+    expect(screen.queryAllByRole("button")).toHaveLength(0);
+
+    view.unmount();
+  });
+
   it("renders power_w and energy_kwh metrics on bulb, TV, and curtain cards and whole-home energy view", async () => {
     const home = fixture();
     home.devices["bulb-1"].state = {
@@ -895,8 +960,8 @@ describe("TVControl Main Agent & durable request queue integration", () => {
 
     const energyView = render(<EnergyView />);
     expect(await screen.findByText("NT$ 12.34")).toBeInTheDocument();
-    expect(screen.getByText("各設備用電")).toBeInTheDocument();
-    expect(screen.getByText("智慧燈泡")).toBeInTheDocument();
+    expect(screen.getByText("全屋 7 台設備耗電明細")).toBeInTheDocument();
+    expect(screen.getAllByText("智慧燈泡").length).toBeGreaterThanOrEqual(1);
     expect(screen.getByText("82.0 W")).toBeInTheDocument();
     expect(screen.getByText("30.0 W")).toBeInTheDocument();
     energyView.unmount();
@@ -917,7 +982,7 @@ describe("TVControl Main Agent & durable request queue integration", () => {
       ),
     );
     const view = render(<EnergyView />);
-    expect(await screen.findByText("智慧燈泡")).toBeInTheDocument();
+    expect((await screen.findAllByText("智慧燈泡")).length).toBeGreaterThanOrEqual(1);
     expect(screen.queryByText(/NT\$/)).not.toBeInTheDocument();
     expect(screen.getAllByText("—").length).toBeGreaterThanOrEqual(2);
     view.unmount();

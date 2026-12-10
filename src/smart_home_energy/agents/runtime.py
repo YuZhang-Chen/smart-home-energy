@@ -18,6 +18,33 @@ class ProviderConfigurationError(RuntimeError):
     pass
 
 
+PLACEHOLDER_REPLIES = frozenset({
+    "具體問題",
+    "問題",
+    "給使用者的結果",
+    "結果",
+    "簡短摘要",
+    "說明",
+    "具體繁體中文回答內容",
+    "目前掃地機器人狀態說明",
+    "目前電風扇狀態說明",
+    "目前電視狀態說明",
+    "目前窗簾狀態與排程說明",
+    "目前窗簾狀態說明",
+    "目前燈泡狀態說明",
+})
+
+
+def validate_agent_reply_text(value: object) -> str:
+    """Validate model ask/finish text and reject blank or echoed prompt placeholders."""
+    if not isinstance(value, str) or not value.strip():
+        raise ValueError("結果不可為空白")
+    cleaned = value.strip()
+    if cleaned in PLACEHOLDER_REPLIES or (cleaned.startswith("<") and cleaned.endswith(">")):
+        raise ValueError("請回傳具體的繁體中文內容，不可直接回傳範例佔位文字")
+    return value
+
+
 class SDKProvider:
     def __init__(self, name: str, base_url: str, api_key: str, model: str):
         self.name, self.base_url, self.api_key, self.model = name, base_url, api_key, model

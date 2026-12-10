@@ -43,7 +43,20 @@ def _get_state_and_fresh(repo) -> tuple[dict[str, Any] | None, bool]:
 
 
 def parse_robot_vacuum_command(text: str, current: dict[str, Any] | None) -> dict[str, Any]:
-    t = text.strip()
+    t = re.sub(r"掃地機器人|掃地機|吸塵機器人|機器人", "", text.strip())
+
+    has_query = bool(re.search(r"電量|多少|幾%|狀態|進度|面積|好了嗎|充飽|在做什麼|？|\?", t))
+    has_request_prefix = bool(re.search(r"幫我|請|讓|把|麻煩|開始|叫", t))
+    if has_query and not has_request_prefix:
+        return {"query_only": True}
+
+    if re.search(
+        r"(?:先不要|不要|別|不用)\s*(?:開始|啟動|開啟|打開|清掃|打掃|掃地|吸地|繼續|回充|回充電座|回去充電|去充電|回家|暫停|停一下|停止|停下|關掉|關閉|start|clean|dock|return|pause|stop)",
+        t,
+        re.I,
+    ):
+        return {"no_op": True}
+
     mode: str | None = None
     if re.search(r"安靜|靜音|小聲|輕柔|quiet", t, re.I):
         mode = "quiet"
@@ -52,12 +65,19 @@ def parse_robot_vacuum_command(text: str, current: dict[str, Any] | None) -> dic
     elif re.search(r"標準|一般|普通|正常|standard", t, re.I):
         mode = "standard"
 
+    has_dock = bool(re.search(r"回充|回充電座|回去充電|去充電|回家|dock|return", t, re.I))
+    has_pause = bool(re.search(r"暫停|停一下|停止|停下|關掉|關閉|pause|stop", t, re.I))
+    has_start = bool(re.search(r"開始|啟動|開啟|打開|清掃|打掃|掃地|吸地|繼續|start|clean", t, re.I))
+
+    if has_start and (has_dock or has_pause):
+        return {"conflict": True}
+
     action: str | None = None
-    if re.search(r"回充|充電座|回家|回去|充電|dock|return", t, re.I):
+    if has_dock:
         action = "dock"
-    elif re.search(r"暫停|停一下|停止|停下|關掉|關閉|pause|stop", t, re.I):
+    elif has_pause:
         action = "pause"
-    elif re.search(r"開始|啟動|開啟|打開|清掃|打掃|掃地|吸地|繼續|start|clean", t, re.I):
+    elif has_start:
         action = "start"
 
     if action is None and mode is None:
@@ -160,15 +180,21 @@ ROBOT_VACUUM_SYSTEM = """你是 Robot Vacuum Agent，專門負責控制客廳掃
 工具呼叫格式：
 {"tool":"control_robot_vacuum","arguments":{"device_id":"robot-vacuum-1","action":"start","mode":"strong"},"summary":"簡短摘要"}
 （不需要的欄位請設為 null 或省略）
-若僅查詢掃地機器人狀態（電量、進度、面積、模式），可直接回傳：{"finish":"目前掃地機器人狀態說明"}
-若指令無法理解或資訊不足，回傳：{"ask":"具體問題"}
+若僅查詢掃地機器人狀態（電量、進度、面積、模式），可直接回傳：{"finish":"<給使用者的狀態回覆，例如：掃地機器人目前停靠中，電量 95%，標準模式>"}
+若使用者表達「先不要掃地」等否定語句，請回覆不操作，不得送出控制。
+若同一句同時包含開始清掃與暫停／回充等矛盾要求，請以 {"ask":"<給使用者的具體問題，例如：同時收到開始清掃與返回充電座的要求，請問要開始清掃還是回充？>"} 反問使用者，不得送出控制。
+若指令無法理解或資訊不足，回傳：{"ask":"<給使用者的具體問題，例如：請問要讓掃地機器人開始清掃、暫停還是返回充電座？>"}
 不得控制 robot-vacuum-1 以外的任何設備，不得回傳 Markdown 或 JSON 以外的文字。"""
 
 
 async def robot_vacuum_session(repo, event, budget, parent_id, root_id, progress=None):
     """Run Robot Vacuum Agent with LLM provider and deterministic fallback."""
     from smart_home_energy.agents.mcp.server import MCPToolExecutionError, SmartHomeMCPServer
-    from smart_home_energy.agents.runtime import ProviderConfigurationError, ProviderUnavailable
+    from smart_home_energy.agents.runtime import (
+        ProviderConfigurationError,
+        ProviderUnavailable,
+        validate_agent_reply_text,
+    )
     from smart_home_energy.storage.repository import AgentRun
 
     started = budget.monotonic()
@@ -187,6 +213,10 @@ async def robot_vacuum_session(repo, event, budget, parent_id, root_id, progress
     def _run_deterministic(provider_label: str, summary_label: str, context: dict[str, Any]) -> tuple[str, str]:
         current = context.get("state") if isinstance(context.get("state"), dict) else None
         parsed = parse_robot_vacuum_command(original_text, current)
+        if parsed.get("no_op"):
+            return "completed", "好的，不會操作掃地機器人。"
+        if parsed.get("conflict"):
+            return "needs_details", "同時收到開始清掃與暫停／回充的要求，請問要開始清掃、暫停還是返回充電座？"
         if parsed.get("query_only"):
             if not current:
                 return "needs_details", "目前沒有收到掃地機器人狀態，請確認設備與連線。"
@@ -240,9 +270,7 @@ async def robot_vacuum_session(repo, event, budget, parent_id, root_id, progress
                     if "tool" in action and "summary" not in action:
                         action["summary"] = f"執行 {action['tool']}"
                     if set(action) in ({"ask"}, {"finish"}):
-                        text_out = action.get("ask", action.get("finish"))
-                        if not isinstance(text_out, str) or not text_out.strip():
-                            raise ValueError("結果不可為空白")
+                        text_out = validate_agent_reply_text(action.get("ask", action.get("finish")))
                         status = "needs_details" if "ask" in action else "completed"
                         message = text_out
                         break
