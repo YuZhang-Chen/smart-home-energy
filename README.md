@@ -33,7 +33,7 @@ pinned: false
 | FastAPI（`127.0.0.1:8502`，`http_api/`） | 同源 REST／AG-UI SSE API、標準 MCP JSON-RPC 2.0 端點（`POST /api/mcp`、`GET /api/mcp/manifest`）、語音轉寫（`POST /api/asr/transcribe`）、電視／窗簾相容路由、SQLite 狀態讀取與 Copilot Runtime 反向代理 |
 | Copilot Runtime（`127.0.0.1:8503`，`web/runtime/`） | `home` Agent discovery、CopilotKit 連線與事件串流轉接（`PythonBackedRunner`），以及語音轉寫轉接（`PythonBackedTranscriptionService`）；不保存家庭業務狀態 |
 | SmartHomeMCPServer（`agents/mcp/server.py`） | 官方 `mcp` SDK 協定層（支援 HTTP JSON-RPC 2.0 與 stdio），依據 `device_capabilities.json` 強制控管 6 種角色的 Role-Scoped Tools 與 `home://`／`device://` Resources 權限邊界 |
-| Python 多代理與常駐控制（`agents/`、`control/`、`devices/`） | Main Agent 與 5 個設備子代理（Washer／AC／Light／TV／Curtain）階層委派與共用預算（15 次／120 秒）；常駐控制器群（Washer／AC／Bulb／TV／Curtain Controller + `LightingRuleRunner`）處理請求佇列、版本化核准、邏輯時鐘排程、燈泡指令取代仲裁與對帳恢復 |
+| Python 多代理與常駐控制（`agents/`、`control/`、`devices/`） | Main Agent 與 7 個設備子代理（Washer／AC／Light／TV／Curtain／Fan／Robot Vacuum）階層委派與共用預算（預設 15 次／120 秒）；常駐控制器群（Washer／AC／Bulb／TV／Curtain／Fan／Robot Vacuum Controller + `LightingRuleRunner`）處理請求佇列、版本化核准、邏輯時鐘排程、燈泡指令取代仲裁與對帳恢復 |
 | 通訊傳輸與虛擬設備（`transport/`、`matter/`） | 全屋 5 台設備（冷氣、洗衣、燈泡、窗簾、電視）共用 MQTT（Mosquitto）與 Matter（`@matter/main` Controller／Bridge Endpoint 2–6）雙傳輸抽象；各自獨立虛擬設備程序維護專屬 SQLite 並回報遙測與命令結果 |
 | SQLite 持久化（`storage/repository.py`，schema v5） | 保存版本化任務與核准、持久化請求佇列、對話訊息與逐訊框可重播 AG-UI 事件、設備快照、燈泡與設備動作生命週期、能耗區段、工具呼叫紀錄與完整稽核日誌 |
 
@@ -122,7 +122,7 @@ HEMS_BULB_DB=artifacts/bulb.sqlite3
 
 ### 3. Agent 共用預算與模擬電價參數
 
-單次家庭對話的階層式 Multi-Agent 共用模型請求上限與時間預算（上限為 `15` 次請求、總計 `120` 秒、單次請求 `20` 秒）：
+單次家庭對話的階層式 Multi-Agent 共用模型請求上限與時間預算（預設 15 次請求、總計 120 秒、單次 20 秒；可用 `AGENT_MAX_SECONDS`／`AGENT_REQUEST_SECONDS` 調高，上限為總計 300 秒、單次 120 秒，`AGENT_MAX_REQUESTS` 上限仍為 15）：
 
 ```dotenv
 AGENT_MAX_REQUESTS=15
