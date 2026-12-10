@@ -381,7 +381,10 @@ class ApiTests(unittest.TestCase):
         self.assertEqual(manifest['protocol'], 'MCP')
         self.assertEqual(
             set(manifest['tools_by_role'].keys()),
-            {'Main Agent', 'Washer Agent', 'AC Agent', 'Light Agent', 'TV Agent', 'Curtain Agent', 'Controller'},
+            {
+                'Main Agent', 'Washer Agent', 'AC Agent', 'Light Agent',
+                'TV Agent', 'Curtain Agent', 'Fan Agent', 'Robot Vacuum Agent', 'Controller',
+            },
         )
 
         # 2. JSON-RPC initialize & ping
@@ -410,7 +413,10 @@ class ApiTests(unittest.TestCase):
             'params': {'uri': 'home://state'},
         }).json()
         home_data = json.loads(home_state_res['result']['contents'][0]['text'])
-        self.assertEqual(set(home_data['devices'].keys()), {'washer-1', 'ac-1', 'bulb-1', 'tv-1', 'curtain-1'})
+        self.assertEqual(
+            set(home_data['devices'].keys()),
+            {'washer-1', 'ac-1', 'bulb-1', 'tv-1', 'curtain-1', 'fan-1', 'robot-vacuum-1'},
+        )
 
         tv_ctx_res = self.client.post('/api/mcp', json={
             'jsonrpc': '2.0',
