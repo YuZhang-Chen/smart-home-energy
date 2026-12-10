@@ -1,12 +1,10 @@
-"""Robot Vacuum specialist agent with MCP-first tool execution and HTTP/MQTT dispatch."""
+"""Robot Vacuum specialist agent with MCP-first tool execution and durable queueing."""
 from __future__ import annotations
 
+from hashlib import sha256
 import inspect
 import json
-import os
 import re
-import urllib.error
-import urllib.request
 from typing import Any
 from uuid import uuid4
 
@@ -42,35 +40,6 @@ def _get_state_and_fresh(repo) -> tuple[dict[str, Any] | None, bool]:
         return data, fresh(state, utcnow())
     except (ValueError, TypeError, KeyError):
         return data, False
-
-
-def _post_control(action: str, value: str | None = None) -> dict[str, Any]:
-    port = os.getenv("HEMS_API_PORT") or os.getenv("API_PORT") or "8502"
-    url = f"http://127.0.0.1:{port}/api/robot-vacuum/control"
-    body: dict[str, Any] = {"action": action}
-    if value is not None:
-        body["value"] = value
-    req = urllib.request.Request(
-        url,
-        data=json.dumps(body).encode("utf-8"),
-        headers={"Content-Type": "application/json"},
-        method="POST",
-    )
-    try:
-        with urllib.request.urlopen(req, timeout=5.0) as resp:
-            return json.loads(resp.read().decode("utf-8"))
-    except urllib.error.HTTPError as err:
-        raw = err.read().decode("utf-8", errors="replace")
-        detail = raw
-        try:
-            parsed = json.loads(raw)
-            if isinstance(parsed, dict) and parsed.get("detail"):
-                detail = str(parsed["detail"])
-        except Exception:
-            pass
-        raise ValueError(detail or f"掃地機器人控制失敗 (HTTP {err.code})") from err
-    except urllib.error.URLError as err:
-        raise ValueError(f"無法連線至本機掃地機器人控制介面 ({err.reason})") from err
 
 
 def parse_robot_vacuum_command(text: str, current: dict[str, Any] | None) -> dict[str, Any]:
@@ -143,15 +112,17 @@ class RobotVacuumTools:
         if not is_fresh or current is None:
             raise ValueError("目前沒有收到新鮮的掃地機器人狀態，請確認設備與 MQTT 連線。")
 
-        last_resp: dict[str, Any] = {}
+        payload: dict[str, Any] = {
+            "device_id": ROBOT_VACUUM_ID,
+            "source": "Robot Vacuum Agent",
+            "authorization_ref": f"household:{self.root_id}",
+        }
         done_parts: list[str] = []
-
         if mode is not None:
-            last_resp = _post_control("mode", mode)
+            payload["mode"] = mode
             done_parts.append(f"切換為{MODE_LABELS[mode]}")
-
         if action is not None:
-            last_resp = _post_control(action)
+            payload["action"] = action
             action_text = {
                 "start": "開始清掃",
                 "pause": "暫停清掃",
@@ -159,12 +130,15 @@ class RobotVacuumTools:
             }[action]
             done_parts.append(action_text)
 
+        request_id = sha256(f"{self.root_id}:{ROBOT_VACUUM_ID}".encode()).hexdigest()
+        self.repo.submit(request_id, "set_robot_vacuum", payload)
+
         return {
-            "request_id": last_resp.get("request_id", uuid4().hex),
-            "status": "accepted",
+            "request_id": request_id,
+            "status": "pending",
             "device_id": ROBOT_VACUUM_ID,
             "target": {k: v for k, v in (("action", action), ("mode", mode)) if v is not None},
-            "message": f"掃地機器人已接受指令：{'並'.join(done_parts)}",
+            "message": f"掃地機器人指令已排入控制佇列：{'並'.join(done_parts)}，等待設備回報確認",
         }
 
     def call(self, name: str, arguments: dict) -> dict[str, object]:

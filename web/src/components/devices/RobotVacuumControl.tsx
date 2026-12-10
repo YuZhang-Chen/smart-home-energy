@@ -86,7 +86,37 @@ export default function RobotVacuumControl({
         );
       }
 
-      setMessage("指令已送達，設備狀態將自動更新。");
+      const requestId =
+        typeof result.request_id === "string" ? result.request_id : null;
+      if (requestId) {
+        setMessage("指令已排入佇列，等待掃地機器人確認…");
+        const deadline = Date.now() + 8000;
+        while (Date.now() < deadline) {
+          await new Promise((resolve) => setTimeout(resolve, 350));
+          const reqRes = await fetch(`/api/requests/${encodeURIComponent(requestId)}`);
+          if (!reqRes.ok) continue;
+          const reqData = await reqRes.json().catch(() => null);
+          if (!reqData) continue;
+          if (reqData.status === "done") {
+            setMessage(
+              typeof reqData.result === "string" && reqData.result
+                ? reqData.result
+                : "掃地機器人已確認指令。",
+            );
+            onRefresh?.();
+            return true;
+          }
+          if (reqData.status === "error") {
+            throw new Error(
+              typeof reqData.result === "string" && reqData.result
+                ? reqData.result
+                : "掃地機器人執行指令失敗",
+            );
+          }
+        }
+      }
+
+      setMessage("指令已排入佇列，設備狀態將自動更新。");
       onRefresh?.();
       return true;
     } catch (error) {

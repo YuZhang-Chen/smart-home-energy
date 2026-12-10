@@ -57,14 +57,14 @@ class RobotVacuumCommand:
             raise ValueError("命令世代不合法")
 
         if self.action == "set":
-            if self.operation not in {"start", "pause", "dock", "mode", "arrived"}:
+            if self.operation not in {"start", "pause", "dock", "mode"}:
                 raise ValueError("不支援的操作")
 
             if self.operation == "mode":
                 if self.mode not in MODES:
                     raise ValueError("清掃模式不合法")
-            elif self.mode is not None:
-                raise ValueError("非模式命令不可附帶 mode")
+            elif self.mode is not None and self.mode not in MODES:
+                raise ValueError("清掃模式不合法")
 
         elif self.operation is not None or self.mode is not None:
             raise ValueError("查詢命令不可包含控制目標")

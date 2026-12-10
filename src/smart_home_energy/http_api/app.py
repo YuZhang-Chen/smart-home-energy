@@ -252,6 +252,9 @@ def create_app(repo: Repository | None = None, hems: HemsSettings | None = None,
         elif row["kind"] == "set_fan":
             result["action"] = repo.device_action(request_id)
             result["target"] = {key: payload[key] for key in ("power", "speed", "oscillate", "mode", "timer_minutes") if payload.get(key) is not None}
+        elif row["kind"] == "set_robot_vacuum":
+            result["action"] = repo.device_action(request_id)
+            result["target"] = {key: payload[key] for key in ("action", "mode") if payload.get(key) is not None}
         return result
 
     @app.post("/api/asr/transcribe")
@@ -281,7 +284,7 @@ def create_app(repo: Repository | None = None, hems: HemsSettings | None = None,
     from smart_home_energy.devices.robot_vacuum.service import create_robot_vacuum_router
     app.include_router(create_curtain_router(repo))
     app.include_router(create_tv_router(repo))
-    app.include_router(create_robot_vacuum_router(repo, hems))
+    app.include_router(create_robot_vacuum_router(repo))
     app.include_router(create_mcp_router(repo, hems, mcp_server))
 
     @app.get("/api/{unknown:path}", include_in_schema=False)
