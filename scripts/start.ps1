@@ -1,4 +1,4 @@
-param(
+﻿param(
     [switch]$NoBroker,
     [ValidateSet('mqtt', 'matter')][string]$Transport = 'mqtt',
     [ValidateRange(1, 65535)][int]$ApiPort = 8502,
