@@ -5,8 +5,8 @@ When deployed to a free Hugging Face Gradio Space:
    and Python dependencies from `requirements.txt`.
 2. It runs `python app.py`, expecting an HTTP server on port 7860.
 3. This script ensures `.env` and `web/dist` exist, starts Mosquitto, virtual devices
-   (AC, Washer, Bulb), Controller, and Copilot Runtime in the background, and finally
-   serves the FastAPI + React 3D living room on 0.0.0.0:7860.
+   (AC, Washer, Bulb, Curtain, TV, Fan, Robot Vacuum), Controller, and Copilot Runtime
+   in the background, and finally serves the FastAPI + React 3D living room on 0.0.0.0:7860.
 """
 
 from __future__ import annotations
@@ -137,6 +137,8 @@ def _start_background_services(api_port: int, runtime_port: int) -> list[subproc
         ("bulb", "smart_home_energy.devices.bulb.service"),
         ("curtain", "smart_home_energy.devices.curtain.service"),
         ("tv", "smart_home_energy.devices.tv.service"),
+        ("fan", "smart_home_energy.devices.fan.service"),
+        ("robot-vacuum", "smart_home_energy.devices.robot_vacuum.service"),
         ("control", "smart_home_energy.control.washer_controller"),
     )
     for name, module in service_modules:
