@@ -206,8 +206,12 @@ def create_app(repo: Repository | None = None, hems: HemsSettings | None = None,
                 "asr": "configured" if is_asr_configured() else "unconfigured",
                 "transport": os.getenv("HEMS_TRANSPORT", "mqtt")},
                 "mcp_catalog": mcp_server.catalog(),
-                "clock": encode(repo.clock()), "requests": repo.records("requests", 50), "agent_runs": repo.records("agent_runs", 50),
-                "tool_logs": repo.records("tool_logs", 50), "audit": repo.records("audit", 50), "commands": repo.records("commands", 50)}
+                "clock": encode(repo.clock()),
+                "requests": repo.records("requests", 50, decode_json=True),
+                "agent_runs": repo.records("agent_runs", 50, decode_json=True),
+                "tool_logs": repo.records("tool_logs", 50, decode_json=True),
+                "audit": repo.records("audit", 50, decode_json=True),
+                "commands": repo.records("commands", 50, decode_json=True)}
 
     @app.api_route("/api/copilotkit", methods=["GET", "POST", "OPTIONS"])
     @app.api_route("/api/copilotkit/{path:path}", methods=["GET", "POST", "OPTIONS"])

@@ -2,6 +2,24 @@
 
 記錄各版本的重要變更，最新版本放最上方。格式參考 [Sample CHANGELOG](https://gist.github.com/juampynr/4c18214a8eb554084e21d6e288a18a2c)，使用版本號、日期及 Added／Changed／Fixed 分類；版本 commit 以對應的 `v{版本號}:` 開頭。既有未編版紀錄保留原標題。
 
+## [v1.8.1] - 2026-12-13
+
+修正系統診斷頁細項 JSON 的中文顯示為 `\uXXXX` 跳脫碼且引號被重複跳脫的問題。對應 commit：`v1.8.1: decode diagnostics JSON fields and store Chinese as UTF-8`。
+
+### Fixed
+
+- `/api/diagnostics` 回傳 `requests`、`agent_runs`、`tool_logs`、`audit`、`commands` 前，將 JSON 字串欄位解析回物件，舊資料中以 `\uXXXX` 儲存的中文也能正常顯示。`Repository.records()` 新增 `decode_json` 參數（預設 `False`），僅診斷端點啟用，其他呼叫端仍取得原字串。
+- `repository.py` 寫入 SQLite 的 JSON 統一加上 `ensure_ascii=False`，新資料直接以 UTF-8 中文儲存；`submit()` 的冪等比對字串維持原編碼，避免既有含中文請求重送時誤判為內容不同。
+
+### Validation
+
+- 新增 `tests/test_api.py::test_diagnostics_decodes_json_fields_and_preserves_chinese`，涵蓋新寫入與舊 `\uXXXX` 資料。
+- 後端 pytest：197 passed、4 skipped、2 failed；失敗仍為 `test_phase2.py` 兩項冷氣舒適度測試，於未修改的程式碼同樣失敗，與本次無關。
+- 前端 Vitest 33/33 通過。
+- 實作由 Antigravity（agy）完成，Claude Code 審查。
+
+---
+
 ## [v1.8.0] - 2026-12-10
 
 新增電風扇（`fan-1`）與掃地機器人（`robot-vacuum-1`）兩項虛擬設備與完整多代理／控制器／全屋計費整合，將系統擴充至 7 台設備，並補齊聊天室回執卡、自然語言指令防呆與 Agent 預算上限設定。

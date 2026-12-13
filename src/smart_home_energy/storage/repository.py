@@ -171,7 +171,7 @@ class Repository:
                 try:
                     event_payload = json.loads(event["payload"] or "{}")
                     event_payload.setdefault("root_id", root_id)
-                    db.execute("UPDATE events SET payload=? WHERE id=?", (json.dumps(event_payload), event["id"]))
+                    db.execute("UPDATE events SET payload=? WHERE id=?", (json.dumps(event_payload, ensure_ascii=False), event["id"]))
                 except (TypeError, json.JSONDecodeError):
                     pass
 
@@ -204,7 +204,7 @@ class Repository:
 
     def set_meta(self, key: str, value: Any) -> None:
         with self.transaction() as db:
-            db.execute("INSERT OR REPLACE INTO meta VALUES (?,?)", (key, json.dumps(encode(value), allow_nan=False)))
+            db.execute("INSERT OR REPLACE INTO meta VALUES (?,?)", (key, json.dumps(encode(value), ensure_ascii=False, allow_nan=False)))
 
     def clock(self) -> LogicalClock:
         with self.transaction():
@@ -260,7 +260,7 @@ class Repository:
             if self.active_task():
                 raise ValueError("已有未完成任務（故障或未知狀態須先人工處理）")
             task = Task(uuid4().hex, 1, "needs_details" if constraints is None else "pending", constraints, program, tariff, message=message)
-            db.execute("INSERT INTO tasks(id,version,active,data,device_id) VALUES (?,?,1,?,?)", (task.task_id, 1, json.dumps(encode(task)), task.device_id))
+            db.execute("INSERT INTO tasks(id,version,active,data,device_id) VALUES (?,?,1,?,?)", (task.task_id, 1, json.dumps(encode(task), ensure_ascii=False), task.device_id))
             self.audit("task_created", task)
             return task
 
@@ -276,10 +276,10 @@ class Repository:
                 raise ValueError("不可修改任務識別碼／版本")
             updated = replace(current, version=expected + 1, **changes)
             db.execute("UPDATE tasks SET version=?,active=?,data=? WHERE id=? AND version=?",
-                       (updated.version, int(updated.status not in TERMINAL), json.dumps(encode(updated)), task_id, expected))
+                       (updated.version, int(updated.status not in TERMINAL), json.dumps(encode(updated), ensure_ascii=False), task_id, expected))
             if "plan" in changes and updated.plan:
                 db.execute("INSERT INTO plans(task_id,version,data) VALUES (?,?,?)",
-                           (task_id, updated.version, json.dumps(encode(updated.plan))))
+                           (task_id, updated.version, json.dumps(encode(updated.plan), ensure_ascii=False)))
             self.audit("task_updated", updated)
             return updated
 
@@ -289,7 +289,7 @@ class Repository:
                 raise ValueError("冷氣已有未完成任務")
             task = Task(uuid4().hex, 1, "needs_details" if constraints is None else "pending", tariff=tariff,
                         message=message, device_id="ac-1", kind="ac", ac_constraints=constraints)
-            db.execute("INSERT INTO tasks(id,version,active,data,device_id) VALUES (?,?,1,?,?)", (task.task_id, 1, json.dumps(encode(task)), task.device_id))
+            db.execute("INSERT INTO tasks(id,version,active,data,device_id) VALUES (?,?,1,?,?)", (task.task_id, 1, json.dumps(encode(task), ensure_ascii=False), task.device_id))
             self.audit("task_created", task)
             return task
 
@@ -309,7 +309,7 @@ class Repository:
                     approval = None
             updated = self.update_task(task_id, expected, ac_constraints=plan.constraints, ac_plan=plan,
                                        ac_approval=approval, status=status, message="冷氣計畫已驗證；費用為估算，舒適優先")
-            db.execute("INSERT INTO plans(task_id,version,data) VALUES (?,?,?)", (task_id, updated.version, json.dumps(encode(plan))))
+            db.execute("INSERT INTO plans(task_id,version,data) VALUES (?,?,?)", (task_id, updated.version, json.dumps(encode(plan), ensure_ascii=False)))
             return updated
 
     def approve_ac(self, task_id: str, expected: int) -> Task:
@@ -334,7 +334,7 @@ class Repository:
             self.check_quote(task)
             if task.ac_plan.start_on_approval:
                 with self.transaction() as db:
-                    db.execute("INSERT INTO plans(task_id,version,data) VALUES (?,?,?)", (task_id, expected + 1, json.dumps(encode(p))))
+                    db.execute("INSERT INTO plans(task_id,version,data) VALUES (?,?,?)", (task_id, expected + 1, json.dumps(encode(p), ensure_ascii=False)))
             return self.update_task(task_id, expected, ac_plan=p, ac_constraints=p.constraints,
                                     ac_approval=ACApproval(p.constraints, p.clock_id, p.tariff), status="scheduled")
 
@@ -501,7 +501,7 @@ class Repository:
             now = utcnow().isoformat()
             db.execute("INSERT INTO bulb_actions(id,request_id,status,data,created,updated) VALUES (?,?,?,?,?,?) "
                        "ON CONFLICT(request_id) DO UPDATE SET status=excluded.status,data=excluded.data,updated=excluded.updated",
-                       (request_id, request_id, status, json.dumps(encode(data), allow_nan=False), now, now))
+                       (request_id, request_id, status, json.dumps(encode(data), ensure_ascii=False, allow_nan=False), now, now))
 
     def device_action(self, request_id: str) -> dict | None:
         with self.transaction() as db:
@@ -522,13 +522,13 @@ class Repository:
             db.execute(
                 "INSERT INTO device_actions(id,device_id,request_id,status,data,created,updated) VALUES (?,?,?,?,?,?,?) "
                 "ON CONFLICT(request_id) DO UPDATE SET status=excluded.status,data=excluded.data,updated=excluded.updated",
-                (request_id, device_id, request_id, status, json.dumps(encode(data), allow_nan=False), now, now),
+                (request_id, device_id, request_id, status, json.dumps(encode(data), ensure_ascii=False, allow_nan=False), now, now),
             )
 
     def event(self, key: str, task_id: str | None, payload: dict) -> None:
         with self.transaction() as db:
             db.execute("INSERT OR IGNORE INTO events(id,key,task_id,payload) VALUES (?,?,?,?)",
-                       (uuid4().hex, key, task_id, json.dumps(payload)))
+                       (uuid4().hex, key, task_id, json.dumps(payload, ensure_ascii=False)))
 
     def claim_event(self) -> AgentEvent | None:
         with self.transaction() as db:
@@ -622,7 +622,7 @@ class Repository:
 
     def audit(self, kind: str, data: Any) -> None:
         with self.transaction() as db:
-            db.execute("INSERT INTO audit(time,kind,data) VALUES (?,?,?)", (utcnow().isoformat(), kind, json.dumps(encode(data))))
+            db.execute("INSERT INTO audit(time,kind,data) VALUES (?,?,?)", (utcnow().isoformat(), kind, json.dumps(encode(data), ensure_ascii=False)))
 
     def save_device(self, state: Any) -> None:
         with self.transaction() as db:
@@ -665,7 +665,7 @@ class Repository:
                                 )
                     self.set_meta(meter_key, {"boot_id": state.boot_id, "sequence": state.sequence,
                                               "observed_at": state.observed_at.isoformat(), "energy_kwh": float(state.energy_kwh)})
-            payload = json.dumps(encode(state))
+            payload = json.dumps(encode(state), ensure_ascii=False)
             db.execute("INSERT OR REPLACE INTO devices VALUES (?,?)", (state.device_id, payload))
             db.execute("INSERT INTO samples(device_id,data) VALUES (?,?)", (state.device_id, payload))
             db.execute("DELETE FROM samples WHERE device_id=? AND id NOT IN (SELECT id FROM samples WHERE device_id=? ORDER BY id DESC LIMIT 900)", (state.device_id, state.device_id))
@@ -678,23 +678,36 @@ class Repository:
     def save_command(self, command: Any) -> None:
         with self.transaction() as db:
             db.execute("INSERT INTO commands(id,data,created) VALUES (?,?,?)",
-                       (command.command_id, json.dumps(encode(command)), utcnow().isoformat()))
+                       (command.command_id, json.dumps(encode(command), ensure_ascii=False), utcnow().isoformat()))
 
     def command_result(self, result: Any) -> None:
         with self.transaction() as db:
-            db.execute("UPDATE commands SET result=? WHERE id=?", (json.dumps(encode(result)), result.command_id))
+            db.execute("UPDATE commands SET result=? WHERE id=?", (json.dumps(encode(result), ensure_ascii=False), result.command_id))
 
     def record_run(self, run: AgentRun) -> None:
         with self.transaction() as db:
-            db.execute("INSERT OR REPLACE INTO agent_runs VALUES (?,?)", (run.run_id, json.dumps(encode(run))))
+            db.execute("INSERT OR REPLACE INTO agent_runs VALUES (?,?)", (run.run_id, json.dumps(encode(run), ensure_ascii=False)))
 
     def log_tool(self, run_id: str, data: dict) -> None:
         with self.transaction() as db:
-            db.execute("INSERT INTO tool_logs(run_id,data) VALUES (?,?)", (run_id, json.dumps(encode(data), allow_nan=False)))
+            db.execute("INSERT INTO tool_logs(run_id,data) VALUES (?,?)", (run_id, json.dumps(encode(data), ensure_ascii=False, allow_nan=False)))
 
-    def records(self, table: str, limit: int = 50) -> list[dict]:
+    @staticmethod
+    def _decode_json_value(value: Any) -> Any:
+        if isinstance(value, str):
+            stripped = value.strip()
+            if stripped.startswith("{") or stripped.startswith("["):
+                try:
+                    return json.loads(value)
+                except ValueError:
+                    return value
+        return value
+
+    def records(self, table: str, limit: int = 50, *, decode_json: bool = False) -> list[dict]:
         if table not in {"agent_runs", "tool_logs", "samples", "audit", "requests", "commands", "plans", "delegations", "energy_segments", "device_energy", "bulb_actions", "device_actions"}:
             raise ValueError("不允許的紀錄查詢")
         with self.transaction() as db:
             rows = db.execute(f"SELECT * FROM {table} ORDER BY rowid DESC LIMIT ?", (limit,)).fetchall()
-            return [dict(r) for r in rows]
+            if not decode_json:
+                return [dict(r) for r in rows]
+            return [{k: self._decode_json_value(v) for k, v in dict(r).items()} for r in rows]

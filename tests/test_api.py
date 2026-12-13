@@ -564,6 +564,57 @@ class ApiTests(unittest.TestCase):
         })
         self.assertEqual(ok_resume.status_code, 202)
 
+    def test_diagnostics_decodes_json_fields_and_preserves_chinese(self):
+        from dataclasses import dataclass
+
+        @dataclass(frozen=True)
+        class DummyCommand:
+            command_id: str
+            device_id: str
+            action: str
+            note: str
+
+        self.repo.audit('ac_test', {'device': '冷氣', 'note': '設定溫度26度'})
+        self.repo.save_command(DummyCommand('cmd-zh-1', 'ac-1', 'start', '啟動冷氣'))
+        self.repo.submit('req-zh-1', 'create_household', {'text': '幫我開冷氣'})
+        # Legacy row with ASCII-escaped Chinese (\uXXXX) stored directly in SQLite
+        with self.repo.transaction() as db:
+            db.execute(
+                "INSERT INTO audit(time,kind,data) VALUES (?,?,?)",
+                (utcnow().isoformat(), 'legacy_ac', json.dumps({'device': '冷氣'}, ensure_ascii=True)),
+            )
+
+        # Default records() preserves raw JSON string for existing callers, while new writes store UTF-8 directly
+        raw_audits = {r['kind']: r['data'] for r in self.repo.records('audit', 20)}
+        self.assertIsInstance(raw_audits['ac_test'], str)
+        self.assertIn('冷氣', raw_audits['ac_test'])
+        self.assertNotIn('\\u', raw_audits['ac_test'])
+
+        res = self.client.get('/api/diagnostics')
+        self.assertEqual(res.status_code, 200)
+        diag = res.json()
+
+        audits = {r['kind']: r['data'] for r in diag['audit']}
+        self.assertIsInstance(audits['ac_test'], dict)
+        self.assertEqual(audits['ac_test']['device'], '冷氣')
+        self.assertIsInstance(audits['legacy_ac'], dict)
+        self.assertEqual(audits['legacy_ac']['device'], '冷氣')
+
+        cmd_row = next(r for r in diag['commands'] if r['id'] == 'cmd-zh-1')
+        self.assertIsInstance(cmd_row['data'], dict)
+        self.assertEqual(cmd_row['data']['note'], '啟動冷氣')
+
+        req_row = next(r for r in diag['requests'] if r['id'] == 'req-zh-1')
+        self.assertIsInstance(req_row['payload'], dict)
+        self.assertEqual(req_row['payload']['text'], '幫我開冷氣')
+
+        serialized = json.dumps(
+            {'audit': diag['audit'], 'commands': diag['commands'], 'requests': diag['requests']},
+            ensure_ascii=False,
+        )
+        self.assertIn('冷氣', serialized)
+        self.assertNotIn('\\u', serialized)
+
 
 if __name__ == '__main__':
     unittest.main()
