@@ -258,15 +258,26 @@ def parse_fan_command(text: str, current: dict | None = None) -> dict:
     neg_on = bool(re.search(r"(?:先不要|不要|別|不用)\s*(?:開|打開|開啟)", clean))
     clean_no_neg = re.sub(r"(?:先不要|不要|別|不用)\s*(?:開|打開|開啟)", "", clean)
 
-    want_off = any(
-        k in clean
-        for k in ("關電風扇", "關閉電風扇", "關風扇", "關閉風扇", "把電風扇關", "把風扇關", "關掉電風扇", "關掉風扇")
-    ) or bool(re.search(r"\b(?:fan\s+off|turn\s+off(?:\s+(?:the\s+)?fan)?)\b", clean, re.I))
+    norm_target = re.sub(r"(?:[12一二]\s*號|兩台|全部|所有|fan-[12]|右邊|右側|左邊|左側|窗邊|客廳)", "", clean, flags=re.I)
+    norm_target_no_neg = re.sub(r"(?:[12一二]\s*號|兩台|全部|所有|fan-[12]|右邊|右側|左邊|左側|窗邊|客廳)", "", clean_no_neg, flags=re.I)
 
-    want_on = any(
-        k in clean_no_neg
-        for k in ("開電風扇", "打開電風扇", "開風扇", "打開風扇", "開啟電風扇", "開啟風扇")
-    ) or bool(re.search(r"\b(?:fan\s+on|turn\s+on(?:\s+(?:the\s+)?fan)?)\b", clean, re.I))
+    want_off = (
+        any(
+            k in norm_target
+            for k in ("關電風扇", "關閉電風扇", "關風扇", "關閉風扇", "把電風扇關", "把風扇關", "關掉電風扇", "關掉風扇")
+        )
+        or bool(re.search(r"(?:電風扇|風扇)\s*(?:都)?(?:關掉|關閉|關機|都關)", norm_target))
+        or bool(re.search(r"\b(?:fan\s+off|turn\s+off(?:\s+(?:the\s+)?fan)?)\b", clean, re.I))
+    )
+
+    want_on = (
+        any(
+            k in norm_target_no_neg
+            for k in ("開電風扇", "打開電風扇", "開風扇", "打開風扇", "開啟電風扇", "開啟風扇")
+        )
+        or bool(re.search(r"(?:電風扇|風扇)\s*(?:都)?(?:打開|開啟|開機|都開)", norm_target_no_neg))
+        or bool(re.search(r"\b(?:fan\s+on|turn\s+on(?:\s+(?:the\s+)?fan)?)\b", clean, re.I))
+    )
 
     result: dict = {}
 

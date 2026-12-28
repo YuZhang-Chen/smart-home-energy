@@ -23,6 +23,7 @@ export default function SmartSpeaker({
   reduced: boolean;
   onClick: () => void;
 }) {
+  const pointerDownPos = useRef<[number, number] | null>(null);
   const ringRef = useRef<Mesh>(null);
   const pulseRef = useRef<Mesh>(null);
   const meta = STATUS_META[state];
@@ -58,7 +59,11 @@ export default function SmartSpeaker({
   return (
     <group
       position={[0.15, 0.59, -2.35]}
+      onPointerDown={(e) => { pointerDownPos.current = [e.clientX, e.clientY]; }}
       onClick={(e) => {
+        const down = pointerDownPos.current;
+        pointerDownPos.current = null;
+        if (down && Math.hypot(e.clientX - down[0], e.clientY - down[1]) >= 5) return;
         e.stopPropagation();
         onClick();
       }}

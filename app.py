@@ -137,17 +137,20 @@ def _start_background_services(api_port: int, runtime_port: int) -> list[subproc
         ("bulb", "smart_home_energy.devices.bulb.service"),
         ("curtain", "smart_home_energy.devices.curtain.service"),
         ("tv", "smart_home_energy.devices.tv.service"),
-        ("fan", "smart_home_energy.devices.fan.service"),
+        ("fan", "smart_home_energy.devices.fan.service", ["--device-id", "fan-1"]),
+        ("fan2", "smart_home_energy.devices.fan.service", ["--device-id", "fan-2"]),
         ("robot-vacuum", "smart_home_energy.devices.robot_vacuum.service"),
         ("control", "smart_home_energy.control.washer_controller"),
     )
-    for name, module in service_modules:
+    for entry in service_modules:
+        name, module = entry[0], entry[1]
+        extra_args = entry[2] if len(entry) > 2 else []
         print(f"[HF-Deploy] Starting Python background service: {name}...", flush=True)
         out_log = open(runtime_dir / f"{name}.out.log", "a", encoding="utf-8")
         err_log = open(runtime_dir / f"{name}.err.log", "a", encoding="utf-8")
         processes.append(
             subprocess.Popen(
-                [sys.executable, "-m", module],
+                [sys.executable, "-m", module, *extra_args],
                 cwd=str(ROOT),
                 stdout=out_log,
                 stderr=err_log,

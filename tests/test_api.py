@@ -415,7 +415,7 @@ class ApiTests(unittest.TestCase):
         home_data = json.loads(home_state_res['result']['contents'][0]['text'])
         self.assertEqual(
             set(home_data['devices'].keys()),
-            {'washer-1', 'ac-1', 'bulb-1', 'tv-1', 'curtain-1', 'fan-1', 'robot-vacuum-1'},
+            {'washer-1', 'ac-1', 'bulb-1', 'tv-1', 'curtain-1', 'fan-1', 'fan-2', 'robot-vacuum-1'},
         )
 
         tv_ctx_res = self.client.post('/api/mcp', json={

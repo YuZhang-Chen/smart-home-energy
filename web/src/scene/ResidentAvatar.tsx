@@ -72,6 +72,7 @@ export default function ResidentAvatar({
   reduced: boolean;
   onToggleMode: () => void;
 }) {
+  const pointerDownPos = useRef<[number, number] | null>(null);
   const root = useRef<Group>(null);
   const body = useRef<Group>(null);
   const leftLeg = useRef<Group>(null);
@@ -294,7 +295,11 @@ export default function ResidentAvatar({
         position={[SOFA_SEAT.x, SEAT_Y, SOFA_SEAT.z]}
         rotation={[0, Math.PI, 0]}
         scale={SCALE}
-        onClick={(e) => {
+        onPointerDown={(e) => { pointerDownPos.current = [e.clientX, e.clientY]; }}
+      onClick={(e) => {
+        const down = pointerDownPos.current;
+        pointerDownPos.current = null;
+        if (down && Math.hypot(e.clientX - down[0], e.clientY - down[1]) >= 5) return;
           e.stopPropagation();
           onToggleMode();
         }}

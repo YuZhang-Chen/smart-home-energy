@@ -118,7 +118,7 @@ def _build_role_tools() -> dict[str, list[types.Tool]]:
         "Main Agent": [
             _tool_def(
                 "get_home_state",
-                "取得全屋 7 台設備即時狀態、邏輯時鐘、未完成任務與常用偏好",
+                "取得全屋 8 台設備即時狀態、邏輯時鐘、未完成任務與常用偏好",
             ),
             _tool_def(
                 "get_agent_roles",
@@ -126,12 +126,12 @@ def _build_role_tools() -> dict[str, list[types.Tool]]:
             ),
             _tool_def(
                 "delegate_tasks",
-                "依設備範圍批次委派 1 至 7 台設備需求給對應 Device Agent",
+                "依設備範圍批次委派 1 至 8 台設備需求給對應 Device Agent",
                 {
                     "requests": {
                         "type": "array",
                         "minItems": 1,
-                        "maxItems": 7,
+                        "maxItems": 8,
                         "items": {
                             "type": "object",
                             "properties": {
@@ -480,7 +480,7 @@ class SmartHomeMCPServer:
         if device_id in {"fan-1", "fan-2"}:
             from smart_home_energy.agents.specialists.fan_agent import FanTools
 
-            return FanTools(self.repo, root_id or "mcp", original_text or "").get_fan_context()
+            return FanTools(self.repo, root_id or "mcp", original_text or "").get_fan_context(device_id)
         if device_id == "robot-vacuum-1":
             from smart_home_energy.agents.specialists.robot_vacuum_agent import RobotVacuumTools
 

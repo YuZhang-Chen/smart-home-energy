@@ -26,7 +26,11 @@ function speakTTS(text: string, pitch = 1.05, rate = 1.05): Promise<void> {
     utter.lang = "zh-TW";
     utter.pitch = pitch;
     utter.rate = rate;
-    utter.onend = () => resolve();
+    let settled = false;
+        const done = () => { if (!settled) { settled = true; clearTimeout(timer); resolve(); } };
+        const timer = window.setTimeout(done, 6000);
+        utter.onend = done;
+        utter.onerror = done;
     utter.onerror = () => resolve();
     window.speechSynthesis.speak(utter);
   });
@@ -83,6 +87,8 @@ export function useVoiceBridge(onSystemUpdated?: () => void): VoiceBridge {
   const [errorText, setErrorText] = useState("");
 
   const recorderRef = useRef<MediaRecorder | null>(null);
+  const micStartingRef = useRef(false);
+  const busyRef = useRef(false);
   const chunksRef = useRef<Blob[]>([]);
 
   const dispatchCommand = useCallback(
@@ -128,10 +134,13 @@ export function useVoiceBridge(onSystemUpdated?: () => void): VoiceBridge {
 
   // 模式 B：真實麥克風收音 → Whisper ASR (/api/asr/transcribe) → 送交系統
   const startMic = useCallback(async () => {
+    if (micStartingRef.current || recorderRef.current?.state === "recording") return;
+    micStartingRef.current = true;
     if (isRecording) return;
     setErrorText("");
     try {
       const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      micStartingRef.current = false;
       const recorder = new MediaRecorder(stream);
       chunksRef.current = [];
       recorder.ondataavailable = (e) => {

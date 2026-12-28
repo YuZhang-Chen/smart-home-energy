@@ -153,7 +153,7 @@ class NLControlFeedbackTests(unittest.TestCase):
         self._seed_devices()
 
         for root_id, run_id, text, expected_tool, expected_prefix in [
-            ("root-card-fan", "arun-fan", "電風扇調到 2 檔", "render_fan_card", "fan:root-card-fan"),
+            ("root-card-fan", "arun-fan", "1號電風扇調到 2 檔", "render_fan_card", "fan:root-card-fan"),
             ("root-card-rv", "arun-rv", "用強力模式開始掃地", "render_robot_vacuum_card", "robot-vacuum:root-card-rv"),
         ]:
             with self.subTest(root_id=root_id):

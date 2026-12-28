@@ -85,6 +85,8 @@ class FanController:
             if row["kind"] != "set_fan":
                 continue
             payload = json.loads(row["payload"])
+            if payload.get("device_id", FAN_ID) != self.device_id:
+                continue
             ref = payload.get("authorization_ref", "")
             root = (
                 ref.removeprefix("household:")

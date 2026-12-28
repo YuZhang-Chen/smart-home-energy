@@ -32,10 +32,13 @@ const MODE_LABELS: Record<FanMode, string> = {
 async function runViaMainAgent(
   text: string,
   onProgress: (msg: string) => void,
+  deviceId: string = "fan-1",
 ): Promise<string> {
   const runId = `fan-${crypto.randomUUID()}`;
   const messageId = `msg-${runId}`;
-  const content = /電風扇|風扇|擺頭|fan/i.test(text) ? text : `客廳電風扇：${text}`;
+  const fanLabel = deviceId === "fan-2" ? "2號電風扇" : "1號電風扇";
+  const hasTarget = /[12一二兩]|fan[-_ ]?[12]|兩台|全部|都/i.test(text);
+  const content = hasTarget ? text : `${fanLabel}：${text}`;
 
   const response = await fetch("/api/assistant/ag-ui", {
     method: "POST",
@@ -212,7 +215,7 @@ export default function FanControl({
     setCommand("");
     setMessage("正在透過 Fan Agent 處理…");
     try {
-      const reply = await runViaMainAgent(text, (progress) => setMessage(progress));
+      const reply = await runViaMainAgent(text, (progress) => setMessage(progress), deviceId);
       notify(reply);
       onRefresh?.();
     } catch (error: unknown) {
