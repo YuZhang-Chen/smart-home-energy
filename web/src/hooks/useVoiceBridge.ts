@@ -80,7 +80,10 @@ async function sendToHomeAgent(text: string): Promise<string> {
   return reply.trim() || "已為您送出指令給家庭系統。";
 }
 
-export function useVoiceBridge(onSystemUpdated?: () => void): VoiceBridge {
+export function useVoiceBridge(
+  onSystemUpdated?: () => void,
+  onSendToChat?: (text: string) => boolean,
+): VoiceBridge {
   const [speakerState, setSpeakerState] = useState<SpeakerState>("idle");
   const [isRecording, setIsRecording] = useState(false);
   const [isSpeaking, setIsSpeaking] = useState(false);
@@ -139,6 +142,18 @@ export function useVoiceBridge(onSystemUpdated?: () => void): VoiceBridge {
   const dispatchCommand = useCallback(
     async (op: number, text: string) => {
       setSpeakerState("processing");
+      if (onSendToChat?.(text)) {
+        if (op !== opRef.current) return;
+        setSpeakerReply("已送交家庭助理，請於右側面板查看或確認");
+        setSpeakerState("replying");
+        release(op);
+        onSystemUpdated?.();
+        setTimeout(() => {
+          onSystemUpdated?.();
+          if (op === opRef.current) setSpeakerState("idle");
+        }, 2500);
+        return;
+      }
       const reply = await sendToHomeAgent(text);
       if (op !== opRef.current) return;
       setSpeakerReply(reply);
@@ -148,7 +163,7 @@ export function useVoiceBridge(onSystemUpdated?: () => void): VoiceBridge {
       await speakTTS(reply.slice(0, 80), 0.92, 1.08);
       if (op === opRef.current) setSpeakerState("idle");
     },
-    [onSystemUpdated, release],
+    [onSendToChat, onSystemUpdated, release],
   );
 
   // 模式 A：讓小人唸出台詞 → 聲波傳給音箱 → 送交系統

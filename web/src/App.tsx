@@ -32,6 +32,7 @@ import {
   RobotVacuumActionCard,
   TVActionCard,
   VoiceChatInput,
+  submitVoiceMessageToChat,
 } from "./components/assistant";
 import DayNightControls from "./components/controls/DayNightControls";
 import {
@@ -119,7 +120,11 @@ export default function App() {
   const { submit, pending, notice } = useCommands(refresh);
   const [residentMode, setResidentMode] = useState<ResidentMode>("sit");
   const [voiceText, setVoiceText] = useState("");
-  const voice = useVoiceBridge(refresh);
+  const sendVoiceToChat = useCallback((text: string) => {
+    setAssistantOpen(true);
+    return submitVoiceMessageToChat(text);
+  }, []);
+  const voice = useVoiceBridge(refresh, sendVoiceToChat);
 
   const curtainStatus = home?.devices["curtain-1"]?.state ?? null;
   useEffect(() => {
