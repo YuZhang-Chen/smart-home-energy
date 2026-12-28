@@ -1,5 +1,5 @@
 import { useRef } from "react";
-import { useFrame } from "@react-three/fiber";
+import { useFrame, useThree } from "@react-three/fiber";
 import { Html } from "@react-three/drei";
 import { Mesh, MeshBasicMaterial } from "three";
 import type { SpeakerState } from "../hooks/useVoiceBridge";
@@ -23,6 +23,8 @@ export default function SmartSpeaker({
   reduced: boolean;
   onClick: () => void;
 }) {
+  // Html 若在畫布綁定事件目標前掛載，目標改變時會重建並觸發 removeChild 錯誤
+  const canvasReady = useThree((s) => Boolean(s.events.connected));
   const pointerDownPos = useRef<[number, number] | null>(null);
   const ringRef = useRef<Mesh>(null);
   const pulseRef = useRef<Mesh>(null);
@@ -101,7 +103,7 @@ export default function SmartSpeaker({
       </mesh>
 
       {/* 狀態提示標籤（非待命時顯示） */}
-      {state !== "idle" && (
+      {canvasReady && state !== "idle" && (
         <Html position={[0, 0.44, 0]} center zIndexRange={[10, 0]} style={{ pointerEvents: "none" }}>
           <div
             style={{

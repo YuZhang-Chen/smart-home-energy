@@ -1,5 +1,5 @@
 import { useRef } from "react";
-import { useFrame } from "@react-three/fiber";
+import { useFrame, useThree } from "@react-three/fiber";
 import { Html, RoundedBox } from "@react-three/drei";
 import { Group, MathUtils, Mesh, Vector3 } from "three";
 
@@ -72,6 +72,8 @@ export default function ResidentAvatar({
   reduced: boolean;
   onToggleMode: () => void;
 }) {
+  // Html 若在畫布綁定事件目標前掛載，目標改變時會重建並觸發 removeChild 錯誤
+  const canvasReady = useThree((s) => Boolean(s.events.connected));
   const pointerDownPos = useRef<[number, number] | null>(null);
   const root = useRef<Group>(null);
   const body = useRef<Group>(null);
@@ -366,7 +368,7 @@ export default function ResidentAvatar({
           </group>
 
           {/* 對話氣泡（固定小尺寸） */}
-          {isSpeaking && speechText && (
+          {canvasReady && isSpeaking && speechText && (
             <Html position={[0, 1.56, 0]} center zIndexRange={[10, 0]} style={{ pointerEvents: "none" }}>
               <div
                 style={{
