@@ -472,6 +472,7 @@ export default function App() {
               <button
                 type="button"
                 onClick={() => (voice.isRecording ? voice.stopMic() : voice.startMic())}
+                disabled={voice.busy && !voice.isRecording}
                 style={{
                   padding: "7px 14px",
                   borderRadius: "999px",
@@ -489,7 +490,7 @@ export default function App() {
               <form
                 onSubmit={(e) => {
                   e.preventDefault();
-                  if (!voiceText.trim()) return;
+                  if (!voiceText.trim() || voice.busy) return;
                   voice.speakAndSend(voiceText);
                   setVoiceText("");
                 }}
@@ -513,7 +514,7 @@ export default function App() {
                 />
                 <button
                   type="submit"
-                  disabled={voice.speakerState === "processing"}
+                  disabled={voice.busy}
                   style={{
                     padding: "7px 16px",
                     borderRadius: "999px",
@@ -522,9 +523,9 @@ export default function App() {
                     color: "#ffffff",
                     fontSize: "13px",
                     fontWeight: 500,
-                    cursor: voice.speakerState === "processing" ? "wait" : "pointer",
+                    cursor: voice.busy ? "wait" : "pointer",
                     fontFamily: "inherit",
-                    opacity: voice.speakerState === "processing" ? 0.65 : 1,
+                    opacity: voice.busy ? 0.65 : 1,
                   }}
                 >
                   {voice.speakerState === "processing" ? "傳送中…" : "讓小人說"}

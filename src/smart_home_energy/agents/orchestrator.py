@@ -32,7 +32,7 @@ from smart_home_energy.devices.tv.service import get_status as get_tv_status
 from smart_home_energy.agents.specialists.curtain_agent import curtain_session
 from smart_home_energy.devices.curtain.service import get_status as get_curtain_status
 from smart_home_energy.devices.ac.domain import MAX_TARGET_C, MIN_TARGET_C
-from smart_home_energy.agents.specialists.fan_agent import fan_session
+from smart_home_energy.agents.specialists.fan_agent import fan_session, pending_fan_request, resolve_fan_targets
 from smart_home_energy.agents.specialists.robot_vacuum_agent import robot_vacuum_session
 
 
@@ -473,7 +473,7 @@ async def run_household(repo, event, hems, providers=None, monotonic=time.monoto
                                (json.dumps({"request_id": identifier, "result": result}), identifier))
             results.append(result)
             status, message = result["status"], result["message"]
-        elif is_explicit_fan_only_request(event.payload.get("text", "")):
+        elif is_explicit_fan_only_request(event.payload.get("text", "")) or pending_fan_request(repo, event.payload.get("text", "")):
             budget.providers = configured_providers() if providers is None else providers
             result = await fan_session(repo, event, budget, run_id, root_id, report)
             results.append(result)
@@ -593,8 +593,11 @@ task_id 只能取自 get_home_state.tasks 的未完成任務；設備回報可�
                                                 continue
                                             db.execute("INSERT OR IGNORE INTO delegations VALUES (?,?,?,?,?)",
                                                        (identifier, root_id, device, None, json.dumps({"request_id": identifier})))
-                                        child_event = replace(event, task_id=None,
-                                                              payload={"text": request["text"], "root_id": root_id, "target_device_id": device})
+                                        child_payload = {"text": request["text"], "root_id": root_id}
+                                        # 未指明幾號時 Main Agent 固定委派 fan-1 供反問，因此 fan-1 須由原文佐證才視為已指定
+                                        if device == "fan-2" or (device == "fan-1" and device in (resolve_fan_targets(event.payload["text"]) or [])):
+                                            child_payload["target_device_id"] = device
+                                        child_event = replace(event, task_id=None, payload=child_payload)
                                         session_fn = {"tv-1": tv_session, "curtain-1": curtain_session, "fan-1": fan_session, "fan-2": fan_session, "robot-vacuum-1": robot_vacuum_session}[device]
                                         result = await session_fn(repo, child_event, budget, run_id, root_id, report)
                                         results.append(result)

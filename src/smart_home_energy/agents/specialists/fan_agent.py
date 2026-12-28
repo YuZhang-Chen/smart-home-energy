@@ -1,6 +1,7 @@
 """Fan specialist agent with MCP-first tool execution, durable queueing, and feedback confirmation."""
 from __future__ import annotations
 
+from datetime import datetime
 from hashlib import sha256
 import inspect
 import json
@@ -15,20 +16,41 @@ from smart_home_energy.devices.fan.service import is_fresh_in_repo, parse_fan_co
 DISAMBIGUATION_ASK = "家裡目前有『1號電風扇』和『2號電風扇』，請問您要操作哪一台，還是兩台都操作？"
 
 
+PENDING_KEY = "fan_pending_command"
+PENDING_TTL_SECONDS = 300
+_TARGET_WORD = r"(?:[12一二]號|第[12一二]台|fan-[12]|兩台|兩支|兩個|全部|右邊|右側|左邊|左側|窗邊)"
+_TARGET_REPLY_RE = re.compile(
+    rf"(?:請|就|那|要|選|操作|是)*{_TARGET_WORD}(?:的?(?:電風扇|風扇))?(?:(?:和|跟|與|、|,|，)?{_TARGET_WORD}(?:的?(?:電風扇|風扇))?)*"
+    r"(?:都要|都操作|都可以|都|就好|吧|謝謝)*[。.!！~～]*",
+    re.I,
+)
+
+
 def resolve_fan_targets(text: str) -> list[str] | None:
-    """解析使用者指定的電風扇編號；排除後面接「檔/段/速」的風速數字，未指定則回傳 None。"""
+    """解析使用者指定的電風扇；排除風速檔位與時間長度的數字，編號優先於位置詞，未指定則回傳 None。"""
     clean = re.sub(r"\s+", "", text)
-    no_speed = re.sub(r"[1-5一二兩三四五](?:檔|段|速)", "", clean)
-    has_1 = bool(re.search(r"1號|一號|fan-1|右邊|右側|電風扇1(?![檔段速0-9])", no_speed, re.I))
-    has_2 = bool(re.search(r"2號|二號|fan-2|窗邊|左邊|左側|電風扇2(?![檔段速0-9])", no_speed, re.I))
-    has_all = any(k in no_speed for k in ("兩台", "全部", "所有電風扇", "一起", "都開", "都關", "兩支", "兩個"))
-    if has_all or (has_1 and has_2):
-        return ["fan-1", "fan-2"]
-    if has_1:
-        return ["fan-1"]
-    if has_2:
-        return ["fan-2"]
+    clean = re.sub(r"[1-5一二兩三四五](?:檔|段|速)", "", clean)
+    if re.search(r"兩台|兩支|兩個(?!半?(?:小時|鐘頭|月|禮拜|星期))|全部|所有電風扇|一起|都開|都關", clean):
+        return list(FAN_IDS)
+    for first, second in (
+        (r"1號|一號|第[1一]台|fan-1|電風扇1(?!\d)", r"2號|二號|第[2二]台|fan-2|電風扇2(?!\d)"),
+        (r"右邊|右側", r"窗邊|左邊|左側"),
+    ):
+        targets = [fid for fid, pattern in zip(FAN_IDS, (first, second)) if re.search(pattern, clean, re.I)]
+        if targets:
+            return targets
     return None
+
+
+def pending_fan_request(repo, text: str) -> str | None:
+    """使用者只回覆「1號／2號／兩台」時，回傳期限內被反問的原始指令；其他內容一律不接續。"""
+    if not isinstance(text, str) or not _TARGET_REPLY_RE.fullmatch(re.sub(r"\s+", "", text)):
+        return None
+    pending = repo.meta(PENDING_KEY)
+    if not isinstance(pending, dict) or not pending.get("text") or not pending.get("at"):
+        return None
+    age = (utcnow() - datetime.fromisoformat(pending["at"])).total_seconds()
+    return pending["text"] if 0 <= age <= PENDING_TTL_SECONDS else None
 
 
 class FanTools:
@@ -138,6 +160,8 @@ FAN_SYSTEM = """你是 Fan Agent，負責控制兩台客廳智慧電風扇：1�
 【重複設備消歧規則】
 - 如果使用者未指明要操作 1號（fan-1）、2號（fan-2）或兩台（例如只說「開電風扇」「調到 2 檔」），不得猜測，必須回傳：{"ask":"家裡目前有『1號電風扇』和『2號電風扇』，請問您要操作哪一台，還是兩台都操作？"}。
 - 注意：「2 檔」「3 檔」是風速檔位，不是風扇編號。
+- 若訊息含 target_device_id，代表使用者已指定該台，請直接操作，不得再反問是哪一台。
+- 若訊息含 pending_fan_request，代表 text 是對上次反問的回覆，請把 pending_fan_request 的需求套用到 text 指定的電風扇。
 - 若需同時操作兩台電風扇，請分別呼叫兩次 control_fan（一次 device_id="fan-1"，下回合再呼叫 device_id="fan-2"），全部送出後再回傳 {"finish":"..."}。
 - 若其中一台 fresh=false，請僅操作在線的那一台並在 finish 回覆中說明另一台離線；若目標設備全離線，以 {"ask":"..."} 告知。
 
@@ -171,25 +195,26 @@ async def fan_session(repo, event, budget, parent_id, root_id, progress=None):
     provider_name = "none"
     controlled_devices: list[str] = []
     controlled_messages: list[str] = []
+    targets = resolve_fan_targets(original_text) or ([target_hint] if target_hint in FAN_IDS else None)
+    pending_text = pending_fan_request(repo, original_text)
+    if repo.meta(PENDING_KEY) is not None:
+        repo.set_meta(PENDING_KEY, None)
+
+    def _remember_request() -> None:
+        repo.set_meta(PENDING_KEY, {"text": original_text, "at": utcnow().isoformat()})
 
     if progress:
         progress("Fan Agent 正在分析電風扇控制需求")
 
     def _run_deterministic(provider_label: str, summary_label: str, context: dict[str, Any]) -> tuple[str, str]:
         fans_map = context.get("fans") if isinstance(context.get("fans"), dict) else {}
-        targets = resolve_fan_targets(original_text)
-        # 若 Main Agent 明確委派 fan-2 且文字未含編號，仍優先以文字消歧；若文字明確指定則用文字
-        effective_text = original_text
-        sample_state = (fans_map.get(targets[0] if targets else FAN_ID) or {}).get("state")
-        parsed = parse_fan_command(effective_text, sample_state if isinstance(sample_state, dict) else None)
+        command_text = pending_text or original_text
 
-        # 反問後續接：使用者只回「1號」「2號」「兩台」時，帶回上一輪待確認指令
-        pending = repo.meta("fan_pending_command")
-        if targets is not None and parsed.get("unknown") and isinstance(pending, dict) and pending.get("parsed"):
-            parsed = dict(pending["parsed"])
-            with repo.transaction():
-                repo.set_meta("fan_pending_command", None)
+        def _state(fid: str) -> dict | None:
+            state = (fans_map.get(fid) or {}).get("state")
+            return state if isinstance(state, dict) else None
 
+        parsed = parse_fan_command(command_text, _state(targets[0] if targets else FAN_ID))
         if parsed.get("conflict"):
             return "needs_details", "同時收到開啟和關閉電風扇的要求，請問要開還是關？"
         if parsed.get("unknown"):
@@ -199,10 +224,9 @@ async def fan_session(repo, event, budget, parent_id, root_id, progress=None):
             q_targets = targets or list(FAN_IDS)
             parts = []
             for fid in q_targets:
-                info = fans_map.get(fid) or {}
-                st = info.get("state")
+                st = _state(fid)
                 fname = FAN_NAMES[fid]
-                if not isinstance(st, dict):
+                if st is None:
                     parts.append(f"{fname}目前沒有收到狀態")
                 else:
                     p_lbl = "開啟（運作中）" if st.get("power") else "關閉（待機中）"
@@ -211,29 +235,21 @@ async def fan_session(repo, event, budget, parent_id, root_id, progress=None):
             return "completed", "；".join(parts) + "。"
 
         if targets is None:
-            # 記住待確認指令，等使用者回覆「1號／2號／兩台」時自動執行
-            with repo.transaction():
-                repo.set_meta("fan_pending_command", {"text": original_text, "parsed": parsed})
+            _remember_request()
             return "needs_details", DISAMBIGUATION_ASK
-
-        if parsed.get("no_op"):
-            return "completed", "電風扇目前是關閉的，會維持關閉。"
-
-        with repo.transaction():
-            repo.set_meta("fan_pending_command", None)
 
         ok_msgs: list[str] = []
         err_msgs: list[str] = []
         for tid in targets:
-            info = fans_map.get(tid) or {}
-            st = info.get("state") if isinstance(info.get("state"), dict) else None
-            per_parsed = parse_fan_command(effective_text, st)
-            if per_parsed.get("unknown") and not parsed.get("unknown"):
-                per_parsed = dict(parsed)
-            if not info.get("fresh") or st is None:
+            st = _state(tid)
+            if st is None or not fans_map[tid].get("fresh"):
                 err_msgs.append(f"{FAN_NAMES[tid]}目前離線，尚未送出指令")
                 continue
-            args = {k: v for k, v in per_parsed.items() if k not in {"query_only", "no_op", "unknown", "conflict"}}
+            # 相對調整與「不要開」都依各台自己的狀態判斷
+            args = parse_fan_command(command_text, st)
+            if args.get("no_op"):
+                ok_msgs.append(f"{FAN_NAMES[tid]}目前是關閉的，會維持關閉")
+                continue
             args["device_id"] = tid
             try:
                 result = mcp.call_tool_value(
@@ -265,10 +281,11 @@ async def fan_session(repo, event, budget, parent_id, root_id, progress=None):
             provider_name = "deterministic-fan-agent"
             status, message = _run_deterministic(provider_name, "無模型環境確定性電風扇控制", context)
         else:
-            pending = repo.meta("fan_pending_command")
             user_payload: dict[str, Any] = {"text": original_text, "tool_result": context}
-            if isinstance(pending, dict) and pending.get("text"):
-                user_payload["pending_fan_request"] = pending["text"]
+            if target_hint in FAN_IDS:
+                user_payload["target_device_id"] = target_hint
+            if pending_text:
+                user_payload["pending_fan_request"] = pending_text
             messages = [
                 {"role": "system", "content": FAN_SYSTEM},
                 {"role": "user", "content": json.dumps(user_payload, ensure_ascii=False)},
@@ -285,16 +302,11 @@ async def fan_session(repo, event, budget, parent_id, root_id, progress=None):
                     if set(action) in ({"ask"}, {"finish"}):
                         text_out = validate_agent_reply_text(action.get("ask", action.get("finish")))
                         if "ask" in action:
-                            # 若模型反問是哪一台，記錄原指令方便下輪續接
-                            if "1號" in text_out and "2號" in text_out:
-                                parsed_hint = parse_fan_command(original_text, None)
-                                if not parsed_hint.get("unknown"):
-                                    with repo.transaction():
-                                        repo.set_meta("fan_pending_command", {"text": original_text, "parsed": parsed_hint})
+                            # 模型反問是哪一台時，記住原指令供下一輪接續
+                            if targets is None and "1號" in text_out and "2號" in text_out:
+                                _remember_request()
                             status = "completed" if controlled_devices else "needs_details"
                         else:
-                            with repo.transaction():
-                                repo.set_meta("fan_pending_command", None)
                             status = "completed"
                         message = text_out
                         break
@@ -322,11 +334,8 @@ async def fan_session(repo, event, budget, parent_id, root_id, progress=None):
                         if call_dev not in controlled_devices:
                             controlled_devices.append(call_dev)
                         controlled_messages.append(str(result["message"]))
-                        with repo.transaction():
-                            repo.set_meta("fan_pending_command", None)
                         # 若需同時操作兩台，繼續下一輪直到兩台完成；單台或未指定多台則直接完成
-                        inferred = resolve_fan_targets(original_text)
-                        if not (inferred is not None and len(inferred) > 1 and len(controlled_devices) < len(inferred)):
+                        if len(controlled_devices) >= len(targets or [call_dev]):
                             status = "completed"
                             message = "；".join(controlled_messages)
                             break

@@ -261,12 +261,18 @@ def parse_fan_command(text: str, current: dict | None = None) -> dict:
     norm_target = re.sub(r"(?:[12一二]\s*號|兩台|全部|所有|fan-[12]|右邊|右側|左邊|左側|窗邊|客廳)", "", clean, flags=re.I)
     norm_target_no_neg = re.sub(r"(?:[12一二]\s*號|兩台|全部|所有|fan-[12]|右邊|右側|左邊|左側|窗邊|客廳)", "", clean_no_neg, flags=re.I)
 
+    # 「關閉擺頭」「關閉定時」只針對該功能，不可視為關閉電源
+    noun = r"\s*(?:電風扇|風扇)?\s*的?\s*"
+    osc_off_re = rf"(?:停止|取消|不要|關掉|關閉|關){noun}(?:左右)?(?:擺頭|搖頭|旋轉|轉動)|不要(?:左右)?轉|固定方向"
+    timer_off_re = rf"(?:取消|關掉|關閉){noun}定時"
+    norm_power = re.sub(rf"{osc_off_re}|{timer_off_re}", "", norm_target)
+
     want_off = (
         any(
-            k in norm_target
+            k in norm_power
             for k in ("關電風扇", "關閉電風扇", "關風扇", "關閉風扇", "把電風扇關", "把風扇關", "關掉電風扇", "關掉風扇")
         )
-        or bool(re.search(r"(?:電風扇|風扇)\s*(?:都)?(?:關掉|關閉|關機|都關)", norm_target))
+        or bool(re.search(r"(?:電風扇|風扇)\s*(?:都)?(?:關掉|關閉|關機|都關)", norm_power))
         or bool(re.search(r"\b(?:fan\s+off|turn\s+off(?:\s+(?:the\s+)?fan)?)\b", clean, re.I))
     )
 
@@ -281,7 +287,7 @@ def parse_fan_command(text: str, current: dict | None = None) -> dict:
 
     result: dict = {}
 
-    if any(k in clean for k in ("停止擺頭", "取消擺頭", "不要擺頭", "關掉擺頭", "關閉擺頭", "不要轉", "停止旋轉", "固定方向")):
+    if re.search(osc_off_re, norm_target):
         result["oscillate"] = False
     elif any(k in clean for k in ("擺頭", "左右轉", "旋轉", "搖頭", "轉動")):
         result["oscillate"] = True
@@ -311,7 +317,7 @@ def parse_fan_command(text: str, current: dict | None = None) -> dict:
         result["timer_minutes"] = min(480, int(m_hr.group(1)) * 60)
     elif m_min:
         result["timer_minutes"] = min(480, int(m_min.group(1)))
-    elif "取消定時" in clean:
+    elif re.search(timer_off_re, norm_target):
         result["timer_minutes"] = 0
 
     has_positive_intent = want_on or "speed" in result or result.get("oscillate") is True or "mode" in result

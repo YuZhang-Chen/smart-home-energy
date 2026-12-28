@@ -1,10 +1,12 @@
-import { useCallback, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { convertAudioBlobToWav } from "../utils/audioWav";
 
 export type SpeakerState = "idle" | "listening" | "processing" | "replying" | "error";
 
 export interface VoiceBridge {
   speakerState: SpeakerState;
+  /** 朗讀指令、錄音或等待後端時為 true，此時不接受新操作。 */
+  busy: boolean;
   isRecording: boolean;
   isSpeaking: boolean;
   residentSpeech: string;
@@ -26,12 +28,12 @@ function speakTTS(text: string, pitch = 1.05, rate = 1.05): Promise<void> {
     utter.lang = "zh-TW";
     utter.pitch = pitch;
     utter.rate = rate;
-    let settled = false;
-        const done = () => { if (!settled) { settled = true; clearTimeout(timer); resolve(); } };
-        const timer = window.setTimeout(done, 6000);
-        utter.onend = done;
-        utter.onerror = done;
-    utter.onerror = () => resolve();
+    // 沒有可用語音時瀏覽器可能不觸發任何事件，逾時後照常往下執行
+    const timer = window.setTimeout(resolve, 6000);
+    utter.onend = utter.onerror = () => {
+      window.clearTimeout(timer);
+      resolve();
+    };
     window.speechSynthesis.speak(utter);
   });
 }
@@ -86,34 +88,67 @@ export function useVoiceBridge(onSystemUpdated?: () => void): VoiceBridge {
   const [speakerReply, setSpeakerReply] = useState("");
   const [errorText, setErrorText] = useState("");
 
+  const [busy, setBusy] = useState(false);
+
   const recorderRef = useRef<MediaRecorder | null>(null);
-  const micStartingRef = useRef(false);
-  const busyRef = useRef(false);
   const chunksRef = useRef<Blob[]>([]);
+  // 朗讀、錄音與送出共用一把鎖；op 編號讓已結束的流程不會改到新流程的狀態
+  const busyRef = useRef(false);
+  const opRef = useRef(0);
+
+  const begin = useCallback((): number | null => {
+    if (busyRef.current) return null;
+    busyRef.current = true;
+    setBusy(true);
+    setErrorText("");
+    // 中斷仍在朗讀的回覆，避免被麥克風錄進去
+    window.speechSynthesis?.cancel();
+    return ++opRef.current;
+  }, []);
+
+  const release = useCallback((op: number) => {
+    if (op !== opRef.current) return;
+    busyRef.current = false;
+    setBusy(false);
+  }, []);
+
+  const fail = useCallback(
+    (op: number, message: string) => {
+      if (op !== opRef.current) return;
+      release(op);
+      setIsSpeaking(false);
+      setErrorText(message);
+      setSpeakerState("error");
+      setTimeout(() => {
+        if (op === opRef.current) setSpeakerState("idle");
+      }, 3500);
+    },
+    [release],
+  );
+
+  // 卸載時作廢進行中的流程並關閉麥克風
+  useEffect(
+    () => () => {
+      opRef.current += 1;
+      busyRef.current = false;
+      recorderRef.current?.stream.getTracks().forEach((t) => t.stop());
+    },
+    [],
+  );
 
   const dispatchCommand = useCallback(
-    async (text: string) => {
-      const clean = text.trim();
-      if (!clean) {
-        setSpeakerState("idle");
-        return;
-      }
+    async (op: number, text: string) => {
       setSpeakerState("processing");
-      setErrorText("");
-      try {
-        const reply = await sendToHomeAgent(clean);
-        setSpeakerReply(reply);
-        setSpeakerState("replying");
-        onSystemUpdated?.();
-        await speakTTS(reply.slice(0, 80), 0.92, 1.08);
-        setSpeakerState("idle");
-      } catch (err) {
-        setErrorText(err instanceof Error ? err.message : "傳送指令失敗");
-        setSpeakerState("error");
-        setTimeout(() => setSpeakerState("idle"), 3500);
-      }
+      const reply = await sendToHomeAgent(text);
+      if (op !== opRef.current) return;
+      setSpeakerReply(reply);
+      setSpeakerState("replying");
+      release(op);
+      onSystemUpdated?.();
+      await speakTTS(reply.slice(0, 80), 0.92, 1.08);
+      if (op === opRef.current) setSpeakerState("idle");
     },
-    [onSystemUpdated],
+    [onSystemUpdated, release],
   );
 
   // 模式 A：讓小人唸出台詞 → 聲波傳給音箱 → 送交系統
@@ -121,33 +156,40 @@ export function useVoiceBridge(onSystemUpdated?: () => void): VoiceBridge {
     async (text: string) => {
       const clean = text.trim();
       if (!clean) return;
-      setErrorText("");
-      setResidentSpeech(clean);
-      setIsSpeaking(true);
-      setSpeakerState("listening");
-      await speakTTS(clean, 1.12, 1.02);
-      setIsSpeaking(false);
-      await dispatchCommand(clean);
+      const op = begin();
+      if (op === null) return;
+      try {
+        setResidentSpeech(clean);
+        setIsSpeaking(true);
+        setSpeakerState("listening");
+        await speakTTS(clean, 1.12, 1.02);
+        if (op !== opRef.current) return;
+        setIsSpeaking(false);
+        await dispatchCommand(op, clean);
+      } catch (err) {
+        fail(op, err instanceof Error ? err.message : "傳送指令失敗");
+      }
     },
-    [dispatchCommand],
+    [begin, dispatchCommand, fail],
   );
 
   // 模式 B：真實麥克風收音 → Whisper ASR (/api/asr/transcribe) → 送交系統
   const startMic = useCallback(async () => {
-    if (micStartingRef.current || recorderRef.current?.state === "recording") return;
-    micStartingRef.current = true;
-    if (isRecording) return;
-    setErrorText("");
+    const op = begin();
+    if (op === null) return;
+    let stream: MediaStream | undefined;
+    const closeStream = () => stream?.getTracks().forEach((t) => t.stop());
     try {
-      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-      micStartingRef.current = false;
+      stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      if (op !== opRef.current) return closeStream();
       const recorder = new MediaRecorder(stream);
       chunksRef.current = [];
       recorder.ondataavailable = (e) => {
         if (e.data.size > 0) chunksRef.current.push(e.data);
       };
       recorder.onstop = async () => {
-        stream.getTracks().forEach((t) => t.stop());
+        closeStream();
+        if (op !== opRef.current) return;
         setIsRecording(false);
         setIsSpeaking(false);
         setSpeakerState("processing");
@@ -167,11 +209,9 @@ export function useVoiceBridge(onSystemUpdated?: () => void): VoiceBridge {
           const recognized = String(data.text || "").trim();
           if (!recognized) throw new Error("沒有偵測到語音內容");
           setResidentSpeech(recognized);
-          await dispatchCommand(recognized);
+          await dispatchCommand(op, recognized);
         } catch (err) {
-          setErrorText(err instanceof Error ? err.message : "語音辨識錯誤");
-          setSpeakerState("error");
-          setTimeout(() => setSpeakerState("idle"), 3500);
+          fail(op, err instanceof Error ? err.message : "語音辨識錯誤");
         }
       };
       recorderRef.current = recorder;
@@ -181,11 +221,10 @@ export function useVoiceBridge(onSystemUpdated?: () => void): VoiceBridge {
       setResidentSpeech("正在聆聽你說話…");
       setSpeakerState("listening");
     } catch {
-      setErrorText("無法開啟麥克風，請確認瀏覽器權限");
-      setSpeakerState("error");
-      setTimeout(() => setSpeakerState("idle"), 3500);
+      closeStream();
+      fail(op, "無法開啟麥克風，請確認瀏覽器權限");
     }
-  }, [dispatchCommand, isRecording]);
+  }, [begin, dispatchCommand, fail]);
 
   const stopMic = useCallback(() => {
     if (recorderRef.current && recorderRef.current.state !== "inactive") {
@@ -195,6 +234,7 @@ export function useVoiceBridge(onSystemUpdated?: () => void): VoiceBridge {
 
   return {
     speakerState,
+    busy,
     isRecording,
     isSpeaking,
     residentSpeech,

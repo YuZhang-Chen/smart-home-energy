@@ -29,6 +29,13 @@ const MODE_LABELS: Record<FanMode, string> = {
   sleep: "睡眠風",
 };
 
+/** 面板指令補上目前這台的編號；「2 檔」「一般風」「1 小時」的數字不算指定編號。 */
+export function withFanTarget(text: string, deviceId: string): string {
+  const hasTarget =
+    /[12一二]\s*號|第\s*[12一二]\s*台|fan-[12]|兩台|兩支|全部|所有電風扇|都開|都關/i.test(text);
+  return hasTarget ? text : `${deviceId === "fan-2" ? "2號電風扇" : "1號電風扇"}：${text}`;
+}
+
 async function runViaMainAgent(
   text: string,
   onProgress: (msg: string) => void,
@@ -36,9 +43,7 @@ async function runViaMainAgent(
 ): Promise<string> {
   const runId = `fan-${crypto.randomUUID()}`;
   const messageId = `msg-${runId}`;
-  const fanLabel = deviceId === "fan-2" ? "2號電風扇" : "1號電風扇";
-  const hasTarget = /[12一二兩]|fan[-_ ]?[12]|兩台|全部|都/i.test(text);
-  const content = hasTarget ? text : `${fanLabel}：${text}`;
+  const content = withFanTarget(text, deviceId);
 
   const response = await fetch("/api/assistant/ag-ui", {
     method: "POST",
