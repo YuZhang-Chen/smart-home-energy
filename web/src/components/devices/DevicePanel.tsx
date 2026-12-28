@@ -315,7 +315,7 @@ export default function DevicePanel({
       <div className="panel-topline">
         <span className="eyebrow">DEVICE DETAILS</span>
         <span className="panel-number">
-          {live || device.id === "bulb-1" || device.id === "curtain-1" || device.id === "tv-1" || device.id === "fan-1" || device.id === "robot-vacuum-1"
+          {live || device.id === "bulb-1" || device.id === "curtain-1" || device.id === "tv-1" || device.id === "fan-1" || device.id === "fan-2" || device.id === "robot-vacuum-1"
             ? "已串接虛擬設備"
             : device.source === "local"
               ? "本頁互動"
@@ -328,7 +328,7 @@ export default function DevicePanel({
             <Wind size={30} strokeWidth={1.4} />
           ) : device.id === "washer-1" ? (
             <Waves size={30} strokeWidth={1.4} />
-          ) : device.id === "fan-1" ? (
+          ) : device.id === "fan-1" || device.id === "fan-2" ? (
             <Fan size={30} strokeWidth={1.4} />
           ) : (
             <Radio size={28} strokeWidth={1.4} />
@@ -557,9 +557,10 @@ export default function DevicePanel({
     busy={busy}
     onRefresh={onRefresh}
   />
-) : device.id === "fan-1" ? (
+) : device.id === "fan-1" || device.id === "fan-2" ? (
   <FanControl
-    fanState={home?.devices["fan-1"]?.state ?? null}
+    deviceId={device.id}
+    fanState={home?.devices[device.id]?.state ?? null}
     submit={submit}
     busy={busy}
     onRefresh={onRefresh}

@@ -14,20 +14,20 @@ def fresh(state: FanState | None, real: datetime) -> bool:
 
 
 class FanController:
-    def __init__(self, repo, transport):
-        self.repo, self.transport = repo, transport
+    def __init__(self, repo, transport, device_id: str = FAN_ID):
+        self.repo, self.transport, self.device_id = repo, transport, device_id
 
     def state(self) -> FanState | None:
-        data = self.repo.device(FAN_ID)
+        data = self.repo.device(self.device_id)
         return decode(FanState, data) if data else None
 
     def finish(self, action: dict, status: str, message: str):
-        self.repo.save_device_action(FAN_ID, action["request_id"], status, action["data"])
+        self.repo.save_device_action(self.device_id, action["request_id"], status, action["data"])
         self.repo.finish_request(action["request_id"], "done" if status == "confirmed" else "error", message)
 
     def ingest(self, real: datetime):
         for kind, item in self.transport.drain():
-            if item.device_id != FAN_ID:
+            if item.device_id != self.device_id:
                 continue
             if kind == "state":
                 before = self.state()
@@ -46,10 +46,10 @@ class FanController:
                     if not item.accepted and action["status"] in {"dispatched", "accepted"}:
                         self.finish(action, "rejected", item.message)
                     elif action["status"] == "dispatched":
-                        self.repo.save_device_action(FAN_ID, item.action_id, "accepted", action["data"])
+                        self.repo.save_device_action(self.device_id, item.action_id, "accepted", action["data"])
 
     def reconcile(self, real: datetime):
-        action = self.repo.active_device_action(FAN_ID)
+        action = self.repo.active_device_action(self.device_id)
         if not action:
             return
         target = action["data"]
@@ -85,6 +85,8 @@ class FanController:
             if row["kind"] != "set_fan":
                 continue
             payload = json.loads(row["payload"])
+            if payload.get("device_id", FAN_ID) != self.device_id:
+                continue
             ref = payload.get("authorization_ref", "")
             root = (
                 ref.removeprefix("household:")
@@ -97,11 +99,18 @@ class FanController:
         for request in self.repo.pending_requests():
             if request["kind"] != "set_fan" or self.repo.device_action(request["id"]):
                 continue
-            if ranks.get(request["id"], 0) < newest:
-                self.repo.save_device_action(FAN_ID, request["id"], "superseded", {})
+            _raw_payload = request["payload"]
+            _payload = json.loads(_raw_payload) if isinstance(_raw_payload, str) else _raw_payload
+            if not isinstance(_payload, dict) or _payload.get("device_id", FAN_ID) != self.device_id:
+                continue
+            if request["id"] not in ranks:
+                # 計算序號後才寫入的請求，留待下一輪處理，避免誤判為過期
+                continue
+            if ranks[request["id"]] < newest:
+                self.repo.save_device_action(self.device_id, request["id"], "superseded", {})
                 self.repo.finish_request(request["id"], "error", "已被較新的電風扇指令取代")
                 continue
-            active = self.repo.active_device_action(FAN_ID)
+            active = self.repo.active_device_action(self.device_id)
             if active:
                 state = self.state()
                 if (
@@ -155,6 +164,7 @@ class FanController:
                         state.generation + 1,
                         real + timedelta(seconds=10),
                         "request:" + request["id"],
+                        device_id=self.device_id,
                         power=power,
                         speed=speed,
                         oscillate=oscillate,
@@ -175,14 +185,14 @@ class FanController:
                         "confirm_by": (real + timedelta(seconds=6)).isoformat(),
                     }
                     self.repo.save_command(command)
-                    self.repo.save_device_action(FAN_ID, request["id"], "dispatched", target)
+                    self.repo.save_device_action(self.device_id, request["id"], "dispatched", target)
                     if not self.transport.publish("command", command):
                         raise ValueError("電風扇命令未能送出")
             except (ValueError, TypeError, KeyError, sqlite3.IntegrityError) as error:
                 self.repo.finish_request(request["id"], "error", str(error))
                 if self.repo.device_action(request["id"]):
                     action = self.repo.device_action(request["id"])
-                    self.repo.save_device_action(FAN_ID, request["id"], "unknown", action["data"])
+                    self.repo.save_device_action(self.device_id, request["id"], "unknown", action["data"])
 
     def tick(self, real: datetime | None = None):
         real = real or utcnow()

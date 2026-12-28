@@ -1,5 +1,5 @@
 export type LiveId = "ac-1" | "washer-1";
-export type DeviceId = LiveId | "bulb-1" | "tv-1" | "curtain-1" | "fan-1" | "robot-vacuum-1";
+export type DeviceId = LiveId | "bulb-1" | "tv-1" | "curtain-1" | "fan-1" | "fan-2" | "robot-vacuum-1";
 export interface SceneDevice {
   id: DeviceId;
   name: string;
@@ -51,9 +51,17 @@ export const devices: SceneDevice[] = [
   },
   {
     id: "fan-1",
-    name: "電風扇",
-    english: "FAN",
+    name: "1號電風扇",
+    english: "FAN 1",
     location: "客廳 · 右側",
+    source: "service",
+    capability: "info",
+  },
+  {
+    id: "fan-2",
+    name: "2號電風扇",
+    english: "FAN 2",
+    location: "客廳 · 窗邊",
     source: "service",
     capability: "info",
   },
@@ -260,7 +268,7 @@ export interface TVSnapshot {
   latest_task: null;
 }
 export interface FanState {
-  device_id: "fan-1";
+  device_id: "fan-1" | "fan-2";
   power: boolean;
   speed: number;
   oscillate: boolean;
@@ -309,6 +317,7 @@ export interface Home {
     "curtain-1"?: CurtainSnapshot;
     "tv-1"?: TVSnapshot;
     "fan-1"?: FanSnapshot;
+    "fan-2"?: FanSnapshot;
     "robot-vacuum-1"?: RobotVacuumSnapshot;
   };
   preferences: {

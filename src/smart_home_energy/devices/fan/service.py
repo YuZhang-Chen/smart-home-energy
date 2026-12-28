@@ -13,6 +13,7 @@ from smart_home_energy.core.domain import decode, encode, utcnow
 from smart_home_energy.core.service_lock import service_lock
 from smart_home_energy.devices.fan.domain import (
     FAN_ID,
+    FAN_IDS,
     FanCommand,
     FanResult,
     FanState,
@@ -26,8 +27,9 @@ MAX_INTEGRATION_SECONDS = 60.0
 
 
 class VirtualFan:
-    def __init__(self, repo: Repository, real: datetime | None = None):
+    def __init__(self, repo: Repository, real: datetime | None = None, device_id: str = FAN_ID):
         self.repo = repo
+        self.device_id = device_id
         real = real or utcnow()
         previous = repo.meta("fan_state")
         if previous:
@@ -38,13 +40,14 @@ class VirtualFan:
             watts = calculate_fan_watts(state.power, state.speed, state.oscillate)
             self.state = replace(
                 state,
+                device_id=self.device_id,
                 boot_id=uuid4().hex,
                 sequence=0,
                 observed_at=real,
                 power_w=watts,
             )
         else:
-            self.state = FanState(uuid4().hex, 0, real)
+            self.state = FanState(uuid4().hex, 0, real, device_id=self.device_id)
         with repo.transaction():
             repo.set_meta("fan_state", self.state)
 
@@ -108,6 +111,7 @@ class VirtualFan:
                     "命令識別碼已用於其他內容",
                     self.state.boot_id,
                     self.state.state_version,
+                    device_id=self.device_id,
                 )
 
             self.tick(real)
@@ -178,6 +182,7 @@ class VirtualFan:
                     "已受理；請以狀態確認",
                     self.state.boot_id,
                     self.state.state_version,
+                    device_id=self.device_id,
                 )
             except ValueError as error:
                 result = FanResult(
@@ -187,6 +192,7 @@ class VirtualFan:
                     str(error),
                     self.state.boot_id,
                     self.state.state_version,
+                    device_id=self.device_id,
                 )
 
             self.repo.set_meta(
@@ -197,9 +203,16 @@ class VirtualFan:
 
 
 def main():
+    import argparse
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--device-id", default=FAN_ID, choices=FAN_IDS)
+    parser.add_argument("--db", default=None)
+    args = parser.parse_args()
+    device_id = args.device_id
     logging.basicConfig(level=logging.INFO)
     settings, hems = Settings.from_env(), HemsSettings.from_env()
-    path = os.getenv("HEMS_FAN_DB", str(hems.device_database) + ".fan")
+    default_db = os.getenv("HEMS_FAN_DB", str(hems.device_database) + ".fan") if device_id == FAN_ID else os.getenv("HEMS_FAN2_DB", str(hems.device_database) + ".fan2")
+    path = args.db or default_db
     if os.path.abspath(path) in {
         os.path.abspath(hems.database),
         os.path.abspath(hems.device_database),
@@ -211,8 +224,8 @@ def main():
     }:
         raise ValueError("電風扇、燈泡、冷氣、窗簾、電視、掃地機器人、洗衣與控制資料庫須分開")
     with service_lock(path + ".lock"):
-        fan = VirtualFan(Repository(path))
-        transport = WasherTransport(settings, hems.mqtt_root, "device", FAN_ID)
+        fan = VirtualFan(Repository(path), device_id=device_id)
+        transport = WasherTransport(settings, hems.mqtt_root, "device", device_id)
         transport.start()
         try:
             while True:
@@ -225,8 +238,8 @@ def main():
         finally:
             transport.stop()
 
-def is_fresh_in_repo(repo: Repository, real: datetime) -> tuple[dict | None, bool]:
-    state = repo.device(FAN_ID)
+def is_fresh_in_repo(repo: Repository, real: datetime, device_id: str = FAN_ID) -> tuple[dict | None, bool]:
+    state = repo.device(device_id)
     if not state or not state.get("observed_at"):
         return state, False
     try:
@@ -245,19 +258,36 @@ def parse_fan_command(text: str, current: dict | None = None) -> dict:
     neg_on = bool(re.search(r"(?:先不要|不要|別|不用)\s*(?:開|打開|開啟)", clean))
     clean_no_neg = re.sub(r"(?:先不要|不要|別|不用)\s*(?:開|打開|開啟)", "", clean)
 
-    want_off = any(
-        k in clean
-        for k in ("關電風扇", "關閉電風扇", "關風扇", "關閉風扇", "把電風扇關", "把風扇關", "關掉電風扇", "關掉風扇")
-    ) or bool(re.search(r"\b(?:fan\s+off|turn\s+off(?:\s+(?:the\s+)?fan)?)\b", clean, re.I))
+    norm_target = re.sub(r"(?:[12一二]\s*號|兩台|全部|所有|fan-[12]|右邊|右側|左邊|左側|窗邊|客廳)", "", clean, flags=re.I)
+    norm_target_no_neg = re.sub(r"(?:[12一二]\s*號|兩台|全部|所有|fan-[12]|右邊|右側|左邊|左側|窗邊|客廳)", "", clean_no_neg, flags=re.I)
 
-    want_on = any(
-        k in clean_no_neg
-        for k in ("開電風扇", "打開電風扇", "開風扇", "打開風扇", "開啟電風扇", "開啟風扇")
-    ) or bool(re.search(r"\b(?:fan\s+on|turn\s+on(?:\s+(?:the\s+)?fan)?)\b", clean, re.I))
+    # 「關閉擺頭」「關閉定時」只針對該功能，不可視為關閉電源
+    noun = r"\s*(?:電風扇|風扇)?\s*的?\s*"
+    osc_off_re = rf"(?:停止|取消|不要|關掉|關閉|關){noun}(?:左右)?(?:擺頭|搖頭|旋轉|轉動)|不要(?:左右)?轉|固定方向"
+    timer_off_re = rf"(?:取消|關掉|關閉){noun}定時"
+    norm_power = re.sub(rf"{osc_off_re}|{timer_off_re}", "", norm_target)
+
+    want_off = (
+        any(
+            k in norm_power
+            for k in ("關電風扇", "關閉電風扇", "關風扇", "關閉風扇", "把電風扇關", "把風扇關", "關掉電風扇", "關掉風扇")
+        )
+        or bool(re.search(r"(?:電風扇|風扇)\s*(?:都)?(?:關掉|關閉|關機|都關)", norm_power))
+        or bool(re.search(r"\b(?:fan\s+off|turn\s+off(?:\s+(?:the\s+)?fan)?)\b", clean, re.I))
+    )
+
+    want_on = (
+        any(
+            k in norm_target_no_neg
+            for k in ("開電風扇", "打開電風扇", "開風扇", "打開風扇", "開啟電風扇", "開啟風扇")
+        )
+        or bool(re.search(r"(?:電風扇|風扇)\s*(?:都)?(?:打開|開啟|開機|都開)", norm_target_no_neg))
+        or bool(re.search(r"\b(?:fan\s+on|turn\s+on(?:\s+(?:the\s+)?fan)?)\b", clean, re.I))
+    )
 
     result: dict = {}
 
-    if any(k in clean for k in ("停止擺頭", "取消擺頭", "不要擺頭", "關掉擺頭", "關閉擺頭", "不要轉", "停止旋轉", "固定方向")):
+    if re.search(osc_off_re, norm_target):
         result["oscillate"] = False
     elif any(k in clean for k in ("擺頭", "左右轉", "旋轉", "搖頭", "轉動")):
         result["oscillate"] = True
@@ -287,7 +317,7 @@ def parse_fan_command(text: str, current: dict | None = None) -> dict:
         result["timer_minutes"] = min(480, int(m_hr.group(1)) * 60)
     elif m_min:
         result["timer_minutes"] = min(480, int(m_min.group(1)))
-    elif "取消定時" in clean:
+    elif re.search(timer_off_re, norm_target):
         result["timer_minutes"] = 0
 
     has_positive_intent = want_on or "speed" in result or result.get("oscillate") is True or "mode" in result

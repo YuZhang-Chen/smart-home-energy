@@ -16,6 +16,7 @@ type FanMode = "normal" | "natural" | "sleep";
 type SubmitFn = (kind: string, payload: Record<string, unknown>) => void;
 
 interface FanControlProps {
+  deviceId?: "fan-1" | "fan-2";
   fanState?: FanState | null;
   submit?: SubmitFn;
   busy?: boolean;
@@ -28,13 +29,21 @@ const MODE_LABELS: Record<FanMode, string> = {
   sleep: "睡眠風",
 };
 
+/** 面板指令補上目前這台的編號；「2 檔」「一般風」「1 小時」的數字不算指定編號。 */
+export function withFanTarget(text: string, deviceId: string): string {
+  const hasTarget =
+    /[12一二]\s*號|第\s*[12一二]\s*台|fan-[12]|兩台|兩支|全部|所有電風扇|都開|都關/i.test(text);
+  return hasTarget ? text : `${deviceId === "fan-2" ? "2號電風扇" : "1號電風扇"}：${text}`;
+}
+
 async function runViaMainAgent(
   text: string,
   onProgress: (msg: string) => void,
+  deviceId: string = "fan-1",
 ): Promise<string> {
   const runId = `fan-${crypto.randomUUID()}`;
   const messageId = `msg-${runId}`;
-  const content = /電風扇|風扇|擺頭|fan/i.test(text) ? text : `客廳電風扇：${text}`;
+  const content = withFanTarget(text, deviceId);
 
   const response = await fetch("/api/assistant/ag-ui", {
     method: "POST",
@@ -109,6 +118,7 @@ async function runViaMainAgent(
 }
 
 export default function FanControl({
+  deviceId = "fan-1",
   fanState,
   submit,
   busy: externalBusy = false,
@@ -135,7 +145,7 @@ export default function FanControl({
 
   const dispatchControl = (payload: Record<string, unknown>) => {
     if (submit) {
-      submit("set_fan", { device_id: "fan-1", ...payload });
+      submit("set_fan", { device_id: deviceId, ...payload });
       return;
     }
     void fetch("/api/commands", {
@@ -144,7 +154,7 @@ export default function FanControl({
       body: JSON.stringify({
         request_id: `fan-ui-${crypto.randomUUID()}`,
         kind: "set_fan",
-        payload: { device_id: "fan-1", ...payload },
+        payload: { device_id: deviceId, ...payload },
       }),
     })
       .then(() => onRefresh?.())
@@ -210,7 +220,7 @@ export default function FanControl({
     setCommand("");
     setMessage("正在透過 Fan Agent 處理…");
     try {
-      const reply = await runViaMainAgent(text, (progress) => setMessage(progress));
+      const reply = await runViaMainAgent(text, (progress) => setMessage(progress), deviceId);
       notify(reply);
       onRefresh?.();
     } catch (error: unknown) {

@@ -32,7 +32,7 @@ from smart_home_energy.devices.tv.service import get_status as get_tv_status
 from smart_home_energy.agents.specialists.curtain_agent import curtain_session
 from smart_home_energy.devices.curtain.service import get_status as get_curtain_status
 from smart_home_energy.devices.ac.domain import MAX_TARGET_C, MIN_TARGET_C
-from smart_home_energy.agents.specialists.fan_agent import fan_session
+from smart_home_energy.agents.specialists.fan_agent import fan_session, pending_fan_request, resolve_fan_targets
 from smart_home_energy.agents.specialists.robot_vacuum_agent import robot_vacuum_session
 
 
@@ -473,7 +473,7 @@ async def run_household(repo, event, hems, providers=None, monotonic=time.monoto
                                (json.dumps({"request_id": identifier, "result": result}), identifier))
             results.append(result)
             status, message = result["status"], result["message"]
-        elif is_explicit_fan_only_request(event.payload.get("text", "")):
+        elif is_explicit_fan_only_request(event.payload.get("text", "")) or pending_fan_request(repo, event.payload.get("text", "")):
             budget.providers = configured_providers() if providers is None else providers
             result = await fan_session(repo, event, budget, run_id, root_id, report)
             results.append(result)
@@ -527,12 +527,12 @@ async def run_household(repo, event, hems, providers=None, monotonic=time.monoto
                 system = """你是智慧家庭 Main Agent，使用繁體中文，每次只回一個 JSON 物件。
 工具 {"tool":"get_home_state","arguments":{},"summary":"摘要"}。
 可用 get_agent_roles={} 查詢角色權責。
-批次委派 {"tool":"delegate_tasks","arguments":{"requests":[{"device_id":"washer-1、ac-1、bulb-1、tv-1、curtain-1、fan-1 或 robot-vacuum-1","text":"完整原始需求中與該設備相關的條件","task_id":"僅修改冷氣或洗衣現有任務時填入","expected_version":1}]},"summary":"摘要"}。
-同一需求可委派一至七台不同設備，各自失敗；冷氣（ac-1）與洗衣（washer-1）由子 Agent 提出計畫並各自等待核准；照明（bulb-1）由 Light Agent 排入控制佇列並等待回報；電視（tv-1，含開關機、音量、靜音、HDMI1~4、播放/暫停/看電影情境）委派給 TV Agent 執行；窗簾（curtain-1，含開合百分比、遮光/透光/太陽刺眼情境、停止，以及每日定時排程的新增、刪除與啟用/停用）委派給 Curtain Agent 執行；電風扇（fan-1，含開關機、風速 1~5 檔、擺頭開關、自然風/睡眠風/一般模式）委派給 Fan Agent 執行；掃地機器人（robot-vacuum-1，含開始清掃、暫停、返回充電座、安靜/標準/強力模式）委派給 Robot Vacuum Agent 執行。
+批次委派 {"tool":"delegate_tasks","arguments":{"requests":[{"device_id":"washer-1、ac-1、bulb-1、tv-1、curtain-1、fan-1、fan-2 或 robot-vacuum-1","text":"完整原始需求中與該設備相關的條件","task_id":"僅修改冷氣或洗衣現有任務時填入","expected_version":1}]},"summary":"摘要"}。
+同一需求可委派一至八台不同設備，各自失敗；冷氣（ac-1）與洗衣（washer-1）由子 Agent 提出計畫並各自等待核准；照明（bulb-1）由 Light Agent 排入控制佇列並等待回報；電視（tv-1，含開關機、音量、靜音、HDMI1~4、播放/暫停/看電影情境）委派給 TV Agent 執行；窗簾（curtain-1，含開合百分比、遮光/透光/太陽刺眼情境、停止，以及每日定時排程的新增、刪除與啟用/停用）委派給 Curtain Agent 執行；電風扇共有兩台：1號電風扇（fan-1）與 2號電風扇（fan-2），含開關機、風速 1~5 檔、擺頭開關、自然風/睡眠風/一般模式，委派給 Fan Agent 執行；若使用者未指明幾號電風扇，請委派 fan-1 並保留原文讓 Fan Agent 反問；掃地機器人（robot-vacuum-1，含開始清掃、暫停、返回充電座、安靜/標準/強力模式）委派給 Robot Vacuum Agent 執行。
 使用者已同意預設：開冷氣27°C、一小時、確認後開始；洗衣24小時內完成、避開23:00–07:00並選較便宜時段。不因未填時間而補問，將完整需求交給子 Agent 套用偏好。
 這些數字是初始偏好，以 get_home_state 的 preferences 為準。委派 text 保留使用者原文及明確條件，不把未說出的初始數字當成使用者指定值。
 若設備已有待補充、待核准或未啟動任務，修改同設備必須傳 task_id 與 expected_version，不新增第二個任務；未提及的設備保持原樣。缺正式費率基準等必要資訊才補問，向使用者說明需要哪個月份、多少度，不要求填JSON。
-task_id 只能取自 get_home_state.tasks 的未完成任務；設備回報可能仍帶有上次已結束的行程，不能當成目前任務。tasks 沒有該設備時（以及 bulb-1、tv-1、curtain-1、fan-1、robot-vacuum-1），委派請省略 task_id 和 expected_version。
+task_id 只能取自 get_home_state.tasks 的未完成任務；設備回報可能仍帶有上次已結束的行程，不能當成目前任務。tasks 沒有該設備時（以及 bulb-1、tv-1、curtain-1、fan-1、fan-2、robot-vacuum-1），委派請省略 task_id 和 expected_version。
 先 get_home_state 再 delegate_tasks。每個設備最多一個子工作；Main Agent 不直接核准、不直接控制設備、不自行計算費用。
 僅查詢（如電價、設備狀態）可在取得 get_home_state 後回傳 {"finish":"<給使用者的具體繁體中文回答，例如：目前客廳冷氣待機中、電風扇 2 檔運轉>"}；若同時包含控制與查詢，先委派控制任務。資訊不足可 {"ask":"<給使用者的具體問題，例如：請問要調整哪一台設備？>"}。"""
                 mcp = SmartHomeMCPServer(repo, hems)
@@ -571,18 +571,18 @@ task_id 只能取自 get_home_state.tasks 的未完成任務；設備回報可�
                             continue
                         elif action["tool"] == "delegate_tasks" and set(action["arguments"]) == {"requests"}:
                             requests = action["arguments"]["requests"]
-                            if not isinstance(requests, list) or not 1 <= len(requests) <= 7 or len({r["device_id"] for r in requests}) != len(requests):
-                                raise ValueError("一次委派一至七台不同設備")
+                            if not isinstance(requests, list) or not 1 <= len(requests) <= 8 or len({r["device_id"] for r in requests}) != len(requests):
+                                raise ValueError("一次委派一至八台不同設備")
                             for item in requests:
-                                if item.get("device_id") not in {"bulb-1", "tv-1", "curtain-1", "fan-1", "robot-vacuum-1"} and item.get("task_id") and repo.task(item["task_id"]).status in {"completed", "cancelled", "aborted", "resolved"}:
+                                if item.get("device_id") not in {"bulb-1", "tv-1", "curtain-1", "fan-1", "fan-2", "robot-vacuum-1"} and item.get("task_id") and repo.task(item["task_id"]).status in {"completed", "cancelled", "aborted", "resolved"}:
                                     raise ValueError("指定的是已結束任務，請重新讀取 get_home_state；沒有未完成任務的設備須省略 task_id 以建立新計畫")
                             for request in requests:
                                 device = request["device_id"]
-                                if device not in {"washer-1", "ac-1", "bulb-1", "tv-1", "curtain-1", "fan-1", "robot-vacuum-1"} or not isinstance(request.get("text"), str):
+                                if device not in {"washer-1", "ac-1", "bulb-1", "tv-1", "curtain-1", "fan-1", "fan-2", "robot-vacuum-1"} or not isinstance(request.get("text"), str):
                                     raise ValueError("設備或需求不合法")
                                 identifier = sha256(f"{root_id}:{device}".encode()).hexdigest()
                                 try:
-                                    if device in {"tv-1", "curtain-1", "fan-1", "robot-vacuum-1"}:
+                                    if device in {"tv-1", "curtain-1", "fan-1", "fan-2", "robot-vacuum-1"}:
                                         request = {key: value for key, value in request.items()
                                                    if key not in {"task_id", "expected_version"}}
                                         with repo.transaction() as db:
@@ -593,9 +593,12 @@ task_id 只能取自 get_home_state.tasks 的未完成任務；設備回報可�
                                                 continue
                                             db.execute("INSERT OR IGNORE INTO delegations VALUES (?,?,?,?,?)",
                                                        (identifier, root_id, device, None, json.dumps({"request_id": identifier})))
-                                        child_event = replace(event, task_id=None,
-                                                              payload={"text": request["text"], "root_id": root_id})
-                                        session_fn = {"tv-1": tv_session, "curtain-1": curtain_session, "fan-1": fan_session, "robot-vacuum-1": robot_vacuum_session}[device]
+                                        child_payload = {"text": request["text"], "root_id": root_id}
+                                        # 未指明幾號時 Main Agent 固定委派 fan-1 供反問，因此 fan-1 須由原文佐證才視為已指定
+                                        if device == "fan-2" or (device == "fan-1" and device in (resolve_fan_targets(event.payload["text"]) or [])):
+                                            child_payload["target_device_id"] = device
+                                        child_event = replace(event, task_id=None, payload=child_payload)
+                                        session_fn = {"tv-1": tv_session, "curtain-1": curtain_session, "fan-1": fan_session, "fan-2": fan_session, "robot-vacuum-1": robot_vacuum_session}[device]
                                         result = await session_fn(repo, child_event, budget, run_id, root_id, report)
                                         results.append(result)
                                         with repo.transaction() as db:

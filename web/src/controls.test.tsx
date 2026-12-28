@@ -415,7 +415,7 @@ describe("accessible scene controls", () => {
     await user.click(await screen.findByRole("button", { name: /冷氣/ }));
     await screen.findByLabelText("開始時間");
     const list = screen.getByRole("region", { name: "客廳設備清單" });
-    expect(list.querySelectorAll("button")).toHaveLength(7);
+    expect(list.querySelectorAll("button")).toHaveLength(8);
     expect(
       screen.queryByRole("button", { name: /智慧插座/ }),
     ).not.toBeInTheDocument();
@@ -441,15 +441,19 @@ describe("accessible scene controls", () => {
     expect(screen.getByText("Curtain Agent")).toBeInTheDocument();
 
     await user.click(
-      screen.getByRole("button", { name: "電風扇 等待連線" }),
+      screen.getByRole("button", { name: "1號電風扇 等待連線" }),
     );
-    expect(screen.getByRole("heading", { name: "電風扇" })).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "1號電風扇" })).toBeInTheDocument();
     expect(screen.getByText("Fan Agent")).toBeInTheDocument();
-    expect(screen.getByText("FAN")).toBeInTheDocument();
+    expect(screen.getByText("FAN 1")).toBeInTheDocument();
     expect(screen.getByText("客廳 · 右側")).toBeInTheDocument();
     expect(
-      screen.getByRole("button", { name: "電風扇 等待連線" }),
+      screen.getByRole("button", { name: "1號電風扇 等待連線" }),
     ).toHaveAttribute("aria-pressed", "true");
+    await user.click(
+      screen.getByRole("button", { name: "2號電風扇 等待連線" }),
+    );
+    expect(screen.getByRole("heading", { name: "2號電風扇" })).toBeInTheDocument();
   });
 
   it("changes natural light time without changing the independent bulb or submitting equipment requests", async () => {

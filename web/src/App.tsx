@@ -22,6 +22,8 @@ import {
 } from "@copilotkit/react-core/v2";
 import { z } from "zod";
 import { useCommands, useHome } from "./hooks/useHome";
+import { useVoiceBridge } from "./hooks/useVoiceBridge";
+import type { ResidentMode } from "./scene/ResidentAvatar";
 import {
   CurtainActionCard,
   FanActionCard,
@@ -63,6 +65,7 @@ const icons = {
   "tv-1": Tv,
   "curtain-1": Blinds,
   "fan-1": Fan,
+  "fan-2": Fan,
   "robot-vacuum-1": Bot,
 };
 
@@ -114,6 +117,9 @@ export default function App() {
   const lighting = calculateDayNight(minute);
   const { home, error, refresh, realNow } = useHome();
   const { submit, pending, notice } = useCommands(refresh);
+  const [residentMode, setResidentMode] = useState<ResidentMode>("sit");
+  const [voiceText, setVoiceText] = useState("");
+  const voice = useVoiceBridge(refresh);
 
   const curtainStatus = home?.devices["curtain-1"]?.state ?? null;
   useEffect(() => {
@@ -190,6 +196,7 @@ export default function App() {
     }),
     render: ({ parameters }) => (
       <FanActionCard
+        deviceId={parameters.device_id}
         requestId={parameters.request_id}
         summary={parameters.summary}
         home={renderContext.current.home}
@@ -233,7 +240,7 @@ export default function App() {
   const lightMired = bulb?.state?.mired ?? 370;
   const device = devices.find((d) => d.id === selected)!;
   const connectedCount = home
-    ? (["ac-1", "washer-1", "bulb-1", "tv-1", "curtain-1", "fan-1", "robot-vacuum-1"] as const).filter((id) =>
+    ? (["ac-1", "washer-1", "bulb-1", "tv-1", "curtain-1", "fan-1", "fan-2", "robot-vacuum-1"] as const).filter((id) =>
         isFresh(home.devices[id], realNow),
       ).length
     : 0;
@@ -264,8 +271,8 @@ export default function App() {
       const playText = tv.playback === "playing" ? " · 播放中" : tv.playback === "paused" ? " · 已暫停" : "";
       return `運作中 · ${tv.input} · ${volText}${playText}`;
     }
-    if (item.id === "fan-1") {
-      const fanSnapshot = home?.devices["fan-1"];
+    if (item.id === "fan-1" || item.id === "fan-2") {
+      const fanSnapshot = home?.devices[item.id];
       const fan = fanSnapshot?.state;
       if (!fan) return "等待連線";
       if (!isFresh(fanSnapshot, realNow)) return "回報過期";
@@ -334,7 +341,7 @@ export default function App() {
           <div className="room-summary">
             <span>YOUR LIVING ROOM</span>
             <p>
-              <b>07</b> 場景設備 <i /> <b>07</b> 控制設備
+              <b>08</b> 場景設備 <i /> <b>08</b> 控制設備
             </p>
           </div>
         </section>
@@ -376,6 +383,13 @@ export default function App() {
                     home={home}
                     realNow={realNow}
                     reset={reset}
+                    residentMode={residentMode}
+                    onToggleResidentMode={() => setResidentMode((m) => (m === "sit" ? "roam" : "sit"))}
+                    isSpeaking={voice.isSpeaking}
+                    residentSpeech={voice.residentSpeech}
+                    speakerState={voice.speakerState}
+                    speakerReply={voice.speakerReply}
+                    onSpeakerClick={() => (voice.isRecording ? voice.stopMic() : voice.startMic())}
                   />
                 </Suspense>
               </div>
@@ -424,6 +438,105 @@ export default function App() {
               </span>
               <span>你的客廳，你的視角</span>
             </div>
+            <div
+              style={{
+                display: "flex",
+                flexWrap: "wrap",
+                gap: "8px",
+                alignItems: "center",
+                padding: "10px 14px",
+                marginTop: "10px",
+                borderRadius: "16px",
+                background: "#faf7f0",
+                border: "1px solid #e2dccf",
+                fontFamily: "inherit",
+              }}
+            >
+              <button
+                type="button"
+                onClick={() => setResidentMode((m) => (m === "sit" ? "roam" : "sit"))}
+                style={{
+                  padding: "7px 14px",
+                  borderRadius: "999px",
+                  border: "1px solid #d4cec0",
+                  background: "#f2ede2",
+                  color: "#343e39",
+                  fontSize: "13px",
+                  fontWeight: 500,
+                  cursor: "pointer",
+                  fontFamily: "inherit",
+                }}
+              >
+                {residentMode === "sit" ? "讓小人起來走動" : "讓小人坐回沙發"}
+              </button>
+              <button
+                type="button"
+                onClick={() => (voice.isRecording ? voice.stopMic() : voice.startMic())}
+                disabled={voice.busy && !voice.isRecording}
+                style={{
+                  padding: "7px 14px",
+                  borderRadius: "999px",
+                  border: voice.isRecording ? "1px solid #c96a5d" : "1px solid #c8d2c2",
+                  background: voice.isRecording ? "#fdf0ee" : "#ebf0e8",
+                  color: voice.isRecording ? "#a33c2e" : "#3a4f38",
+                  fontSize: "13px",
+                  fontWeight: 500,
+                  cursor: "pointer",
+                  fontFamily: "inherit",
+                }}
+              >
+                {voice.isRecording ? "停止收音並傳送" : "對音箱說話（麥克風）"}
+              </button>
+              <form
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  if (!voiceText.trim() || voice.busy) return;
+                  voice.speakAndSend(voiceText);
+                  setVoiceText("");
+                }}
+                style={{ display: "flex", gap: "8px", flex: 1, minWidth: "240px" }}
+              >
+                <input
+                  value={voiceText}
+                  onChange={(e) => setVoiceText(e.target.value)}
+                  placeholder="輸入台詞讓小人說給音箱（例：幫我把客廳燈打開）"
+                  style={{
+                    flex: 1,
+                    padding: "7px 14px",
+                    borderRadius: "999px",
+                    border: "1px solid #dad3c5",
+                    background: "#ffffff",
+                    color: "#343e39",
+                    fontSize: "13px",
+                    outline: "none",
+                    fontFamily: "inherit",
+                  }}
+                />
+                <button
+                  type="submit"
+                  disabled={voice.busy}
+                  style={{
+                    padding: "7px 16px",
+                    borderRadius: "999px",
+                    border: "none",
+                    background: "#586f54",
+                    color: "#ffffff",
+                    fontSize: "13px",
+                    fontWeight: 500,
+                    cursor: voice.busy ? "wait" : "pointer",
+                    fontFamily: "inherit",
+                    opacity: voice.busy ? 0.65 : 1,
+                  }}
+                >
+                  {voice.speakerState === "processing" ? "傳送中…" : "讓小人說"}
+                </button>
+              </form>
+              {voice.errorText && (
+                <span style={{ color: "#b9382c", fontSize: "12px", width: "100%" }}>
+                  {voice.errorText}
+                </span>
+              )}
+            </div>
             <DayNightControls
               mode={dayNight.mode}
               minute={minute}
@@ -451,9 +564,9 @@ export default function App() {
               <div className="list-heading">
                 <h2>
                   <SlidersHorizontal size={16} />
-                  客廳設備 <span>7</span>
+                  客廳設備 <span>8</span>
                 </h2>
-                <span>{connectedCount} / 7 台服務回報中</span>
+                <span>{connectedCount} / 8 台服務回報中</span>
               </div>
               <div className="device-list">
                 {devices.map((item) => {

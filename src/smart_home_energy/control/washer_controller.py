@@ -302,7 +302,7 @@ def main():
         if mode not in {"mqtt", "matter"}:
             raise ValueError("HEMS_TRANSPORT 只支援 mqtt 或 matter")
         matter_devices = {"washer-1", "ac-1", "bulb-1", "curtain-1", "tv-1"}
-        devices = ("washer-1", "ac-1", "bulb-1", "curtain-1", "tv-1", "fan-1", "robot-vacuum-1")
+        devices = ("washer-1", "ac-1", "bulb-1", "curtain-1", "tv-1", "fan-1", "fan-2", "robot-vacuum-1")
         if mode == "matter":
             from smart_home_energy.transport.matter import MatterHub, MatterTransport
             hub = MatterHub(repo, settings, hems)
@@ -317,7 +317,7 @@ def main():
         controllers = [Controller(repo, transports[0], hems), ACController(repo, transports[1], hems),
                        LightingRuleRunner(repo), BulbController(repo, transports[2]),
                        CurtainController(repo, transports[3]), TVController(repo, transports[4]),
-                       FanController(repo, transports[5]), RobotVacuumController(repo, transports[6])]
+                       FanController(repo, transports[5], "fan-1"), FanController(repo, transports[6], "fan-2"), RobotVacuumController(repo, transports[7])]
         stopped = threading.Event()
         worker = threading.Thread(target=agent_worker, args=(repo, hems, stopped), daemon=True, name="main-agent")
         for transport in transports:

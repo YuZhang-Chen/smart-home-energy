@@ -187,7 +187,8 @@ def agent_worker(repo: Repository, hems: HemsSettings, stopped):
                     device_card_specs = {
                         "tv-1": ("tv_card", "tv", "客廳電視已更新"),
                         "curtain-1": ("curtain_card", "curtain", "客廳窗簾已更新"),
-                        "fan-1": ("fan_card", "fan", "客廳電風扇已更新"),
+                        "fan-1": ("fan_card", "fan", "1號電風扇已更新"),
+                        "fan-2": ("fan_card", "fan", "2號電風扇已更新"),
                         "robot-vacuum-1": ("robot_vacuum_card", "robot-vacuum", "掃地機器人已更新"),
                     }
                     with repo.transaction() as db:
@@ -196,25 +197,27 @@ def agent_worker(repo: Repository, hems: HemsSettings, stopped):
                         info = json.loads(row["data"])
                         if info.get("event_id") != event.event_id or info.get("status") != "completed":
                             continue
-                        dev = info.get("device_id")
-                        spec = device_card_specs.get(dev)
-                        if not spec:
-                            continue
-                        card_kind, id_prefix, default_summary = spec
-                        tool_id = f"{id_prefix}:{root_id}"
-                        if tool_id in sent_tool_ids:
-                            continue
-                        sent_tool_ids.add(tool_id)
-                        req_id = sha256(f"{root_id}:{dev}".encode()).hexdigest()
-                        card: dict = {
-                            "kind": card_kind,
-                            "tool_call_id": tool_id,
-                            "device_id": dev,
-                            "summary": str(info.get("message") or default_summary),
-                        }
-                        if repo.request(req_id) is not None:
-                            card["request_id"] = req_id
-                        tail_events.extend(expand_for_storage(card))
+                        raw_dev = str(info.get("device_id") or "")
+                        dev_list = [d for d in raw_dev.split(",") if d]
+                        for dev in dev_list:
+                            spec = device_card_specs.get(dev)
+                            if not spec:
+                                continue
+                            card_kind, id_prefix, default_summary = spec
+                            tool_id = f"{id_prefix}:{root_id}" if dev != "fan-2" else f"{id_prefix}:fan-2:{root_id}"
+                            if tool_id in sent_tool_ids:
+                                continue
+                            sent_tool_ids.add(tool_id)
+                            req_id = sha256(f"{root_id}:{dev}".encode()).hexdigest()
+                            card: dict = {
+                                "kind": card_kind,
+                                "tool_call_id": tool_id,
+                                "device_id": dev,
+                                "summary": str(info.get("message") or default_summary),
+                            }
+                            if repo.request(req_id) is not None:
+                                card["request_id"] = req_id
+                            tail_events.extend(expand_for_storage(card))
                 tail_events.append({"kind": "content", "text": run.message})
                 tail_events.append({"kind": "message_end"})
                 tail_events.append({"kind": "error" if status == "failed" else "done", "text": run.message})

@@ -141,5 +141,53 @@ class FanTests(unittest.TestCase):
                 self.assertEqual(parse_fan_command(text, current), expected)
 
 
+    def test_fan2_disambiguation_and_queue_isolation(self):
+        from smart_home_energy.agents.specialists.fan_agent import resolve_fan_targets
+        from smart_home_energy.devices.fan.domain import FanState
+        # 檔位不可誤判為風扇編號
+        self.assertIsNone(resolve_fan_targets("開電風扇 2 檔"))
+        self.assertEqual(resolve_fan_targets("打開2號電風扇"), ["fan-2"])
+        self.assertEqual(resolve_fan_targets("關閉1號電風扇"), ["fan-1"])
+        self.assertEqual(resolve_fan_targets("兩台電風扇都開"), ["fan-1", "fan-2"])
+        # parse_fan_command 支援帶編號與兩台都開/關
+        self.assertEqual(parse_fan_command("打開2號電風扇", {"power": False}), {"power": True})
+        self.assertEqual(parse_fan_command("關閉1號電風扇", {"power": True}), {"power": False})
+        self.assertEqual(parse_fan_command("兩台電風扇都開", {"power": False}), {"power": True})
+
+        # 雙風扇控制器佇列獨立：fan-2 請求不會取消 fan-1 尚未執行的請求
+        now = datetime.now(UTC)
+        t1, t2 = _FakeTransport(), _FakeTransport()
+        repo = Repository(str(self.base / "dual_fan.sqlite3"))
+        repo.save_device(FanState("b1", 1, now, power=False, speed=2, device_id="fan-1"))
+        repo.save_device(FanState("b2", 1, now, power=False, speed=2, device_id="fan-2"))
+        c1 = FanController(repo, t1, "fan-1")
+        c2 = FanController(repo, t2, "fan-2")
+        repo.submit("req-f1", "set_fan", {"device_id": "fan-1", "power": True, "speed": 3})
+        repo.submit("req-f2", "set_fan", {"device_id": "fan-2", "power": True, "speed": 4})
+        c1.tick(now)
+        c2.tick(now)
+        self.assertEqual(repo.device_action("req-f1")["status"], "dispatched")
+        self.assertEqual(repo.device_action("req-f2")["status"], "dispatched")
+
+    def test_request_arriving_during_processing_is_not_superseded(self):
+        from unittest.mock import patch
+        from smart_home_energy.devices.fan.domain import FanState
+        now = datetime.now(UTC)
+        self.repo.save_device(FanState("b1", 1, now, power=True, speed=2, device_id=FAN_ID))
+        self.repo.submit("req-old", "set_fan", {"device_id": FAN_ID, "speed": 3})
+        controller = FanController(self.repo, _FakeTransport())
+        original = self.repo.pending_requests
+
+        def late_submit():
+            self.repo.submit("req-late", "set_fan", {"device_id": FAN_ID, "oscillate": False})
+            return original()
+
+        # 指令在計算序號之後才寫入，不可誤判為過期；應留待下一輪處理
+        with patch.object(self.repo, "pending_requests", late_submit):
+            controller.process_requests(now)
+        self.assertEqual(self.repo.request("req-late")["status"], "pending")
+        self.assertIsNone(self.repo.device_action("req-late"))
+
+
 if __name__ == "__main__":
     unittest.main()
