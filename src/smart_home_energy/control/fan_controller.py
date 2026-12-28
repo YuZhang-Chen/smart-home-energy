@@ -103,7 +103,10 @@ class FanController:
             _payload = json.loads(_raw_payload) if isinstance(_raw_payload, str) else _raw_payload
             if not isinstance(_payload, dict) or _payload.get("device_id", FAN_ID) != self.device_id:
                 continue
-            if ranks.get(request["id"], 0) < newest:
+            if request["id"] not in ranks:
+                # 計算序號後才寫入的請求，留待下一輪處理，避免誤判為過期
+                continue
+            if ranks[request["id"]] < newest:
                 self.repo.save_device_action(self.device_id, request["id"], "superseded", {})
                 self.repo.finish_request(request["id"], "error", "已被較新的電風扇指令取代")
                 continue

@@ -341,7 +341,7 @@ export default function App() {
           <div className="room-summary">
             <span>YOUR LIVING ROOM</span>
             <p>
-              <b>07</b> 場景設備 <i /> <b>07</b> 控制設備
+              <b>08</b> 場景設備 <i /> <b>08</b> 控制設備
             </p>
           </div>
         </section>
