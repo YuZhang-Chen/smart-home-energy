@@ -219,7 +219,7 @@ class WasherTransport:
             elif self.device_id == "tv-1":
                 from smart_home_energy.devices.tv.domain import TVCommand, TVState, TVResult
                 cls = {"command": TVCommand, "state": TVState, "result": TVResult}[kind]
-            elif self.device_id == "fan-1":
+            elif self.device_id in {"fan-1", "fan-2"}:
                 from smart_home_energy.devices.fan.domain import FanCommand, FanState, FanResult
                 cls = {"command": FanCommand, "state": FanState, "result": FanResult}[kind]
             elif self.device_id == "robot-vacuum-1":

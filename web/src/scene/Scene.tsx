@@ -34,6 +34,9 @@ import { calculateDayNight, displayedMinute, type DayNightState } from "../utils
 import CurtainPanels from "./CurtainPanels";
 import OutdoorScene from "./OutdoorScene";
 import TVScreen from "./TVScreen";
+import ResidentAvatar, { type ResidentMode } from "./ResidentAvatar";
+import SmartSpeaker from "./SmartSpeaker";
+import type { SpeakerState } from "../hooks/useVoiceBridge";
 
 type Vec = [number, number, number];
 const wood = "#bb9065",
@@ -222,6 +225,7 @@ const labelPositions: Record<DeviceId, Vec> = {
   "curtain-1": [-3.9, 3.1, -0.35],
   "bulb-1": [-0.55, 3.3, 0.1],
   "fan-1": [3.05, 1.95, 1.55],
+  "fan-2": [-3.15, 1.95, -0.55],
   "robot-vacuum-1": [1.5, 0.42, -2.15],
 };
 function LabelTracker({
@@ -1324,6 +1328,13 @@ export default function Scene({
   home,
   realNow,
   reset,
+  residentMode = "sit",
+  onToggleResidentMode,
+  isSpeaking = false,
+  residentSpeech = "",
+  speakerState = "idle",
+  speakerReply = "",
+  onSpeakerClick,
 }: {
   selected: DeviceId;
   onSelect: (id: DeviceId) => void;
@@ -1334,6 +1345,13 @@ export default function Scene({
   home: Home | null;
   realNow: number;
   reset: number;
+  residentMode?: ResidentMode;
+  onToggleResidentMode?: () => void;
+  isSpeaking?: boolean;
+  residentSpeech?: string;
+  speakerState?: SpeakerState;
+  speakerReply?: string;
+  onSpeakerClick?: () => void;
 }) {
   const reduced = useReducedMotion();
   const sceneLighting = calculateDayNight(displayedMinute(dayNight));
@@ -1381,6 +1399,19 @@ export default function Scene({
             <DayNightLighting clock={dayNight} reduced={reduced} />
             <OutdoorScene clock={dayNight} reduced={reduced} />
             <Furniture />
+            <ResidentAvatar
+              mode={residentMode}
+              isSpeaking={isSpeaking}
+              speechText={residentSpeech}
+              reduced={reduced}
+              onToggleMode={() => onToggleResidentMode?.()}
+            />
+            <SmartSpeaker
+              state={speakerState}
+              replyText={speakerReply}
+              reduced={reduced}
+              onClick={() => onSpeakerClick?.()}
+            />
             {pick(
               "ac-1",
               [-0.65, 2.61, -2.77],
@@ -1483,6 +1514,22 @@ export default function Scene({
                 oscillate={
                   home?.devices["fan-1"]?.fresh === true &&
                   (home?.devices["fan-1"]?.state?.oscillate ?? false)
+                }
+                reduced={reduced}
+              />,
+            )}
+            {pick(
+              "fan-2",
+              [-3.15, 0, -0.55],
+              <Fan
+                power={
+                  home?.devices["fan-2"]?.fresh === true &&
+                  (home?.devices["fan-2"]?.state?.power ?? false)
+                }
+                speed={home?.devices["fan-2"]?.state?.speed ?? 1}
+                oscillate={
+                  home?.devices["fan-2"]?.fresh === true &&
+                  (home?.devices["fan-2"]?.state?.oscillate ?? false)
                 }
                 reduced={reduced}
               />,

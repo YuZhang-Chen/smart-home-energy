@@ -187,7 +187,8 @@ def agent_worker(repo: Repository, hems: HemsSettings, stopped):
                     device_card_specs = {
                         "tv-1": ("tv_card", "tv", "客廳電視已更新"),
                         "curtain-1": ("curtain_card", "curtain", "客廳窗簾已更新"),
-                        "fan-1": ("fan_card", "fan", "客廳電風扇已更新"),
+                        "fan-1": ("fan_card", "fan", "1號電風扇已更新"),
+                        "fan-2": ("fan_card", "fan", "2號電風扇已更新"),
                         "robot-vacuum-1": ("robot_vacuum_card", "robot-vacuum", "掃地機器人已更新"),
                     }
                     with repo.transaction() as db:

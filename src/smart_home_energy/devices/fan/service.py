@@ -13,6 +13,7 @@ from smart_home_energy.core.domain import decode, encode, utcnow
 from smart_home_energy.core.service_lock import service_lock
 from smart_home_energy.devices.fan.domain import (
     FAN_ID,
+    FAN_IDS,
     FanCommand,
     FanResult,
     FanState,
@@ -26,8 +27,9 @@ MAX_INTEGRATION_SECONDS = 60.0
 
 
 class VirtualFan:
-    def __init__(self, repo: Repository, real: datetime | None = None):
+    def __init__(self, repo: Repository, real: datetime | None = None, device_id: str = FAN_ID):
         self.repo = repo
+        self.device_id = device_id
         real = real or utcnow()
         previous = repo.meta("fan_state")
         if previous:
@@ -38,13 +40,14 @@ class VirtualFan:
             watts = calculate_fan_watts(state.power, state.speed, state.oscillate)
             self.state = replace(
                 state,
+                device_id=self.device_id,
                 boot_id=uuid4().hex,
                 sequence=0,
                 observed_at=real,
                 power_w=watts,
             )
         else:
-            self.state = FanState(uuid4().hex, 0, real)
+            self.state = FanState(uuid4().hex, 0, real, device_id=self.device_id)
         with repo.transaction():
             repo.set_meta("fan_state", self.state)
 
@@ -108,6 +111,7 @@ class VirtualFan:
                     "命令識別碼已用於其他內容",
                     self.state.boot_id,
                     self.state.state_version,
+                    device_id=self.device_id,
                 )
 
             self.tick(real)
@@ -178,6 +182,7 @@ class VirtualFan:
                     "已受理；請以狀態確認",
                     self.state.boot_id,
                     self.state.state_version,
+                    device_id=self.device_id,
                 )
             except ValueError as error:
                 result = FanResult(
@@ -187,6 +192,7 @@ class VirtualFan:
                     str(error),
                     self.state.boot_id,
                     self.state.state_version,
+                    device_id=self.device_id,
                 )
 
             self.repo.set_meta(
@@ -197,9 +203,16 @@ class VirtualFan:
 
 
 def main():
+    import argparse
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--device-id", default=FAN_ID, choices=FAN_IDS)
+    parser.add_argument("--db", default=None)
+    args = parser.parse_args()
+    device_id = args.device_id
     logging.basicConfig(level=logging.INFO)
     settings, hems = Settings.from_env(), HemsSettings.from_env()
-    path = os.getenv("HEMS_FAN_DB", str(hems.device_database) + ".fan")
+    default_db = os.getenv("HEMS_FAN_DB", str(hems.device_database) + ".fan") if device_id == FAN_ID else os.getenv("HEMS_FAN2_DB", str(hems.device_database) + ".fan2")
+    path = args.db or default_db
     if os.path.abspath(path) in {
         os.path.abspath(hems.database),
         os.path.abspath(hems.device_database),
@@ -211,8 +224,8 @@ def main():
     }:
         raise ValueError("電風扇、燈泡、冷氣、窗簾、電視、掃地機器人、洗衣與控制資料庫須分開")
     with service_lock(path + ".lock"):
-        fan = VirtualFan(Repository(path))
-        transport = WasherTransport(settings, hems.mqtt_root, "device", FAN_ID)
+        fan = VirtualFan(Repository(path), device_id=device_id)
+        transport = WasherTransport(settings, hems.mqtt_root, "device", device_id)
         transport.start()
         try:
             while True:
@@ -225,8 +238,8 @@ def main():
         finally:
             transport.stop()
 
-def is_fresh_in_repo(repo: Repository, real: datetime) -> tuple[dict | None, bool]:
-    state = repo.device(FAN_ID)
+def is_fresh_in_repo(repo: Repository, real: datetime, device_id: str = FAN_ID) -> tuple[dict | None, bool]:
+    state = repo.device(device_id)
     if not state or not state.get("observed_at"):
         return state, False
     try:

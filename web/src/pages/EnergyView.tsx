@@ -52,7 +52,8 @@ const DEVICE_NAMES: Record<string, string> = {
   "bulb-1": "智慧燈泡",
   "tv-1": "智慧電視",
   "curtain-1": "智慧窗簾",
-  "fan-1": "電風扇",
+  "fan-1": "1號電風扇",
+  "fan-2": "2號電風扇",
   "robot-vacuum-1": "掃地機器人",
 };
 

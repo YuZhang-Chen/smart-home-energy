@@ -8,16 +8,19 @@ const FAN_MODE_LABELS: Record<string, string> = {
 };
 
 export function FanActionCard({
+  deviceId = "fan-1",
   requestId,
   summary,
   home,
 }: {
+  deviceId?: string;
   requestId?: string;
   summary?: string;
   home: Home | null;
 }) {
   const { data, offline, actionStatus } = useRequestStatus(requestId);
-  const fan = home?.devices["fan-1"]?.state ?? null;
+  const fid = deviceId === "fan-2" ? "fan-2" : "fan-1";
+  const fan = home?.devices[fid]?.state ?? null;
   const power = fan?.power ?? false;
   const modeLabel = fan ? FAN_MODE_LABELS[fan.mode] ?? fan.mode : "";
 

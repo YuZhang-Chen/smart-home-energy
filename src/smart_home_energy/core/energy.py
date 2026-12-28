@@ -14,7 +14,8 @@ DEVICE_META: list[tuple[str, str, str]] = [
     ("bulb-1", "智慧燈泡", "realtime"),
     ("tv-1", "智慧電視", "realtime"),
     ("curtain-1", "智慧窗簾", "realtime"),
-    ("fan-1", "電風扇", "realtime"),
+    ("fan-1", "1號電風扇", "realtime"),
+    ("fan-2", "2號電風扇", "realtime"),
     ("robot-vacuum-1", "掃地機器人", "realtime"),
 ]
 
@@ -75,7 +76,7 @@ def _status_text(device_id: str, state: dict[str, Any] | None, fresh: bool) -> s
             if state.get("status") == "moving" or state.get("transitioning")
             else f"靜止 ({round(float(state.get('position', 0)))}%)"
         )
-    if device_id == "fan-1":
+    if device_id in {"fan-1", "fan-2"}:
         return f"運轉中 · {state.get('speed', 1)} 檔" if state.get("power") else "待機"
     if device_id == "robot-vacuum-1":
         st = str(state.get("status", "docked"))

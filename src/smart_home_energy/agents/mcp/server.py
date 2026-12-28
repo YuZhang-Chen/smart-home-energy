@@ -137,7 +137,7 @@ def _build_role_tools() -> dict[str, list[types.Tool]]:
                             "properties": {
                                 "device_id": {
                                     "type": "string",
-                                    "enum": ["washer-1", "ac-1", "bulb-1", "tv-1", "curtain-1", "fan-1", "robot-vacuum-1"],
+                                    "enum": ["washer-1", "ac-1", "bulb-1", "tv-1", "curtain-1", "fan-1", "fan-2", "robot-vacuum-1"],
                                 },
                                 "text": {"type": "string"},
                                 "task_id": {"type": "string"},
@@ -317,7 +317,7 @@ def _build_role_tools() -> dict[str, list[types.Tool]]:
                 "control_fan",
                 "控制客廳智慧電風扇 (fan-1) 電源、1~5 檔風速、左右擺頭、運轉模式或定時關機",
                 {
-                    "device_id": {"type": "string", "enum": ["fan-1"]},
+                    "device_id": {"type": "string", "enum": ["fan-1", "fan-2"]},
                     "power": {"type": ["boolean", "null"]},
                     "speed": {"type": ["integer", "null"], "minimum": 1, "maximum": 5},
                     "oscillate": {"type": ["boolean", "null"]},
@@ -422,7 +422,7 @@ class SmartHomeMCPServer:
 
     def build_home_state(self) -> dict[str, Any]:
         active = self.repo.active_tasks()
-        devices = {device: self.repo.device(device) for device in ("washer-1", "ac-1", "bulb-1", "tv-1", "curtain-1", "fan-1", "robot-vacuum-1")}
+        devices = {device: self.repo.device(device) for device in ("washer-1", "ac-1", "bulb-1", "tv-1", "curtain-1", "fan-1", "fan-2", "robot-vacuum-1")}
         for device in ("washer-1", "ac-1"):
             state = devices.get(device)
             if state and not any(task.device_id == device for task in active):
@@ -477,7 +477,7 @@ class SmartHomeMCPServer:
             from smart_home_energy.agents.specialists.curtain_agent import CurtainTools
 
             return CurtainTools(self.repo, root_id or "mcp", original_text or "").get_curtain_context()
-        if device_id == "fan-1":
+        if device_id in {"fan-1", "fan-2"}:
             from smart_home_energy.agents.specialists.fan_agent import FanTools
 
             return FanTools(self.repo, root_id or "mcp", original_text or "").get_fan_context()

@@ -7,6 +7,8 @@ from smart_home_energy.core.domain import aware, number
 
 
 FAN_ID = "fan-1"
+FAN_IDS = ("fan-1", "fan-2")
+FAN_NAMES: dict[str, str] = {"fan-1": "1號電風扇", "fan-2": "2號電風扇"}
 MIN_SPEED = 1
 MAX_SPEED = 5
 VALID_MODES = {"normal", "natural", "sleep"}
@@ -50,7 +52,7 @@ class FanCommand:
 
     def __post_init__(self):
         aware(self.expires_at)
-        if self.device_id != FAN_ID or self.protocol_version != 2 or self.action not in {"set", "query"}:
+        if self.device_id not in FAN_IDS or self.protocol_version != 2 or self.action not in {"set", "query"}:
             raise ValueError("不支援的電風扇命令")
         if not self.command_id or not self.action_id or not self.expected_boot or not self.authorization_ref:
             raise ValueError("電風扇命令缺少識別碼或授權參照")
@@ -92,7 +94,7 @@ class FanResult:
     protocol_version: int = 2
 
     def __post_init__(self):
-        if self.device_id != FAN_ID or self.protocol_version != 2 or type(self.accepted) is not bool:
+        if self.device_id not in FAN_IDS or self.protocol_version != 2 or type(self.accepted) is not bool:
             raise ValueError("電風扇回覆不合法")
 
 
@@ -121,7 +123,7 @@ class FanState:
         aware(self.observed_at)
         if self.timer_ends_at is not None:
             aware(self.timer_ends_at)
-        if self.device_id != FAN_ID or self.protocol_version != 2 or not self.boot_id:
+        if self.device_id not in FAN_IDS or self.protocol_version != 2 or not self.boot_id:
             raise ValueError("電風扇狀態識別不合法")
         if any(type(v) is not int or v < 0 for v in (self.sequence, self.state_version, self.generation)):
             raise ValueError("電風扇序號或版本不合法")

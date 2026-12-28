@@ -302,7 +302,7 @@ class TVControlRequest(RequestInput):
     payload: TVControlPayload
 
 class FanPayload(Input):
-    device_id: Literal["fan-1"] = "fan-1"
+    device_id: Literal["fan-1", "fan-2"] = "fan-1"
     power: bool | None = Field(default=None, strict=True)
     speed: int | None = Field(default=None, ge=1, le=5, strict=True)
     oscillate: bool | None = Field(default=None, strict=True)

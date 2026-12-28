@@ -574,15 +574,15 @@ task_id 只能取自 get_home_state.tasks 的未完成任務；設備回報可�
                             if not isinstance(requests, list) or not 1 <= len(requests) <= 7 or len({r["device_id"] for r in requests}) != len(requests):
                                 raise ValueError("一次委派一至七台不同設備")
                             for item in requests:
-                                if item.get("device_id") not in {"bulb-1", "tv-1", "curtain-1", "fan-1", "robot-vacuum-1"} and item.get("task_id") and repo.task(item["task_id"]).status in {"completed", "cancelled", "aborted", "resolved"}:
+                                if item.get("device_id") not in {"bulb-1", "tv-1", "curtain-1", "fan-1", "fan-2", "robot-vacuum-1"} and item.get("task_id") and repo.task(item["task_id"]).status in {"completed", "cancelled", "aborted", "resolved"}:
                                     raise ValueError("指定的是已結束任務，請重新讀取 get_home_state；沒有未完成任務的設備須省略 task_id 以建立新計畫")
                             for request in requests:
                                 device = request["device_id"]
-                                if device not in {"washer-1", "ac-1", "bulb-1", "tv-1", "curtain-1", "fan-1", "robot-vacuum-1"} or not isinstance(request.get("text"), str):
+                                if device not in {"washer-1", "ac-1", "bulb-1", "tv-1", "curtain-1", "fan-1", "fan-2", "robot-vacuum-1"} or not isinstance(request.get("text"), str):
                                     raise ValueError("設備或需求不合法")
                                 identifier = sha256(f"{root_id}:{device}".encode()).hexdigest()
                                 try:
-                                    if device in {"tv-1", "curtain-1", "fan-1", "robot-vacuum-1"}:
+                                    if device in {"tv-1", "curtain-1", "fan-1", "fan-2", "robot-vacuum-1"}:
                                         request = {key: value for key, value in request.items()
                                                    if key not in {"task_id", "expected_version"}}
                                         with repo.transaction() as db:
@@ -595,7 +595,7 @@ task_id 只能取自 get_home_state.tasks 的未完成任務；設備回報可�
                                                        (identifier, root_id, device, None, json.dumps({"request_id": identifier})))
                                         child_event = replace(event, task_id=None,
                                                               payload={"text": request["text"], "root_id": root_id})
-                                        session_fn = {"tv-1": tv_session, "curtain-1": curtain_session, "fan-1": fan_session, "robot-vacuum-1": robot_vacuum_session}[device]
+                                        session_fn = {"tv-1": tv_session, "curtain-1": curtain_session, "fan-1": fan_session, "fan-2": fan_session, "robot-vacuum-1": robot_vacuum_session}[device]
                                         result = await session_fn(repo, child_event, budget, run_id, root_id, report)
                                         results.append(result)
                                         with repo.transaction() as db:

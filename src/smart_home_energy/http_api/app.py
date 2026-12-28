@@ -33,7 +33,7 @@ def create_app(repo: Repository | None = None, hems: HemsSettings | None = None,
         with repo.transaction():
             clock, real = repo.clock(), utcnow()
             devices = {}
-            for identifier in ("ac-1", "washer-1", "bulb-1", "curtain-1", "tv-1", "fan-1", "robot-vacuum-1"):
+            for identifier in ("ac-1", "washer-1", "bulb-1", "curtain-1", "tv-1", "fan-1", "fan-2", "robot-vacuum-1"):
                 state = repo.device(identifier)
                 fresh = False
                 if state and state.get("observed_at"):

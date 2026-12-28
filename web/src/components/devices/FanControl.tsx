@@ -16,6 +16,7 @@ type FanMode = "normal" | "natural" | "sleep";
 type SubmitFn = (kind: string, payload: Record<string, unknown>) => void;
 
 interface FanControlProps {
+  deviceId?: "fan-1" | "fan-2";
   fanState?: FanState | null;
   submit?: SubmitFn;
   busy?: boolean;
@@ -109,6 +110,7 @@ async function runViaMainAgent(
 }
 
 export default function FanControl({
+  deviceId = "fan-1",
   fanState,
   submit,
   busy: externalBusy = false,
@@ -135,7 +137,7 @@ export default function FanControl({
 
   const dispatchControl = (payload: Record<string, unknown>) => {
     if (submit) {
-      submit("set_fan", { device_id: "fan-1", ...payload });
+      submit("set_fan", { device_id: deviceId, ...payload });
       return;
     }
     void fetch("/api/commands", {
@@ -144,7 +146,7 @@ export default function FanControl({
       body: JSON.stringify({
         request_id: `fan-ui-${crypto.randomUUID()}`,
         kind: "set_fan",
-        payload: { device_id: "fan-1", ...payload },
+        payload: { device_id: deviceId, ...payload },
       }),
     })
       .then(() => onRefresh?.())

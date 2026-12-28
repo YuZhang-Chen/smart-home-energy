@@ -8,8 +8,24 @@ from typing import Any
 from uuid import uuid4
 
 from smart_home_energy.core.domain import encode, utcnow
-from smart_home_energy.devices.fan.domain import FAN_ID, MAX_SPEED, MIN_SPEED, VALID_MODES
+from smart_home_energy.devices.fan.domain import FAN_ID, FAN_IDS, FAN_NAMES, MAX_SPEED, MIN_SPEED, VALID_MODES
 from smart_home_energy.devices.fan.service import is_fresh_in_repo, parse_fan_command
+
+
+
+def resolve_fan_targets(text: str) -> list[str] | None:
+    """回傳指定的電風扇清單；若沒指明幾號則回傳 None（代表需要反問使用者）。"""
+    clean = text.replace(" ", "")
+    has_1 = any(k in clean for k in ("1號", "一號", "fan-1", "右邊", "右側", "客廳電風扇1"))
+    has_2 = any(k in clean for k in ("2號", "二號", "fan-2", "窗邊", "左邊", "左側", "電風扇2"))
+    has_all = any(k in clean for k in ("兩台", "全部", "所有電風扇", "一起", "都開", "都關"))
+    if has_all or (has_1 and has_2):
+        return ["fan-1", "fan-2"]
+    if has_1:
+        return ["fan-1"]
+    if has_2:
+        return ["fan-2"]
+    return None
 
 
 class FanTools:
@@ -20,10 +36,16 @@ class FanTools:
         self.root_id = root_id
         self.original_text = original_text
 
-    def get_fan_context(self) -> dict[str, object]:
-        state, is_fresh = is_fresh_in_repo(self.repo, utcnow())
+    def get_fan_context(self, device_id: str | None = None) -> dict[str, object]:
+        tid = device_id if device_id in FAN_IDS else FAN_ID
+        state, is_fresh = is_fresh_in_repo(self.repo, utcnow(), tid)
+        fans = {}
+        for fid in FAN_IDS:
+            st, fr = is_fresh_in_repo(self.repo, utcnow(), fid)
+            fans[fid] = {"name": FAN_NAMES[fid], "state": st, "fresh": fr}
         return {
-            "device_id": FAN_ID,
+            "device_id": tid,
+            "fans": fans,
             "state": state,
             "fresh": is_fresh,
             "speed_range": [MIN_SPEED, MAX_SPEED],
@@ -41,8 +63,8 @@ class FanTools:
         mode: str | None = None,
         timer_minutes: int | None = None,
     ) -> dict[str, object]:
-        if device_id != FAN_ID:
-            raise ValueError("Fan Agent 只能控制 fan-1")
+        if device_id not in FAN_IDS:
+            raise ValueError("Fan Agent 只能控制 fan-1 或 fan-2")
         if all(val is None for val in (power, speed, oscillate, mode, timer_minutes)):
             raise ValueError("control_fan 至少需指定一項電風扇控制參數")
         if power is not None and type(power) is not bool:
@@ -60,7 +82,7 @@ class FanTools:
                 raise ValueError("定時時間範圍為 0～480 分鐘")
             timer_minutes = int(timer_minutes)
 
-        current, is_fresh = is_fresh_in_repo(self.repo, utcnow())
+        current, is_fresh = is_fresh_in_repo(self.repo, utcnow(), device_id)
         if not is_fresh or current is None:
             raise ValueError("目前沒有收到新鮮的電風扇狀態，尚未送出指令；請確認電風扇與 MQTT／Matter 連線。")
 
@@ -71,7 +93,7 @@ class FanTools:
             effective_power = True
 
         payload: dict[str, Any] = {
-            "device_id": FAN_ID,
+            "device_id": device_id,
             "source": "Fan Agent",
             "authorization_ref": f"household:{self.root_id}",
         }
@@ -86,15 +108,15 @@ class FanTools:
         if timer_minutes is not None:
             payload["timer_minutes"] = timer_minutes
 
-        request_id = sha256(f"{self.root_id}:{FAN_ID}".encode()).hexdigest()
+        request_id = sha256(f"{self.root_id}:{device_id}".encode()).hexdigest()
         self.repo.submit(request_id, "set_fan", payload)
 
         return {
             "request_id": request_id,
             "status": "pending",
-            "device_id": FAN_ID,
+            "device_id": device_id,
             "target": {k: v for k, v in payload.items() if k in {"power", "speed", "oscillate", "mode", "timer_minutes"}},
-            "message": "客廳電風扇設定已排入控制佇列，等待設備回報確認",
+            "message": f"{FAN_NAMES.get(device_id, device_id)}設定已排入控制佇列，等待設備回報確認",
         }
 
     def call(self, name: str, arguments: dict) -> dict[str, object]:
@@ -107,7 +129,8 @@ class FanTools:
         return method(**arguments)
 
 
-FAN_SYSTEM = """你是 Fan Agent，專門負責控制客廳智慧電風扇 fan-1。使用繁體中文，每回合只回傳一個 JSON 物件。
+FAN_SYSTEM = """你是 Fan Agent，負責控制兩台智慧電風扇：1號電風扇（fan-1）與 2號電風扇（fan-2）。
+【重複設備消歧規則】如果使用者只說「開電風扇」「關電風扇」而沒有指明 1號／2號（或兩台），絕對不要猜測，必須回傳：{"ask":"家裡目前有『1號電風扇』和『2號電風扇』，請問您要操作哪一台，還是兩台都操作？"}使用繁體中文，每回合只回傳一個 JSON 物件。
 系統已將目前電風扇狀態與 fresh 旗標放在使用者訊息的 tool_result 欄位，不需重複呼叫 get_fan_context。
 若設備狀態 fresh=false，請以 {"ask":"目前沒有收到新鮮的電風扇狀態，請確認設備與 MQTT／Matter 連線"} 告知使用者，不得送出控制。
 可根據使用者情境需求推理目標狀態：
@@ -172,18 +195,15 @@ async def fan_session(repo, event, budget, parent_id, root_id, progress=None):
         if not context.get("fresh"):
             return "needs_details", "目前沒有收到新鮮的電風扇狀態，尚未送出指令；請確認電風扇與 MQTT／Matter 連線。"
         args = {k: v for k, v in parsed.items() if k != "query_only"}
-        args["device_id"] = FAN_ID
-        result = mcp.call_tool_value(
-            "Fan Agent",
-            "control_fan",
-            args,
-            tool_instance=tools,
-            run_id=run_id,
-            provider=provider_label,
-            device_id=FAN_ID,
-            summary=summary_label,
-        )
-        return "completed", str(result["message"])
+        targets = resolve_fan_targets(original_text)
+        if targets is None:
+            return "needs_details", "家裡目前有『1號電風扇』和『2號電風扇』，請問您要操作哪一台，還是兩台都操作？"
+        msgs = []
+        for tid in targets:
+            t_args = dict(args, device_id=tid)
+            result = mcp.call_tool_value("Fan Agent", "control_fan", t_args, tool_instance=tools, run_id=run_id, provider=provider_label, device_id=tid, summary=summary_label)
+            msgs.append(str(result["message"]))
+        return "completed", "；".join(msgs)
 
     context: dict[str, Any] = {}
     try:
