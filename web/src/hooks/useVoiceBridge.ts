@@ -38,51 +38,10 @@ function speakTTS(text: string, pitch = 1.05, rate = 1.05): Promise<void> {
   });
 }
 
-async function sendToHomeAgent(text: string): Promise<string> {
-  const id = `voice_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
-  const response = await fetch("/api/assistant/ag-ui", {
-    method: "POST",
-    headers: {
-      "Content-Type": "application/json",
-      Accept: "text/event-stream",
-    },
-    body: JSON.stringify({
-      threadId: "home",
-      runId: id,
-      state: {},
-      messages: [{ id: `msg_${id}`, role: "user", content: text }],
-      tools: [],
-      context: [],
-      forwardedProps: {},
-    }),
-  });
-
-  if (!response.ok) {
-    const errBody = await response.text().catch(() => "");
-    throw new Error(errBody || `系統回傳錯誤 (${response.status})`);
-  }
-
-  const raw = await response.text();
-  let reply = "";
-  for (const line of raw.split("\n")) {
-    if (!line.startsWith("data:")) continue;
-    const payload = line.slice(5).trim();
-    if (!payload) continue;
-    try {
-      const evt = JSON.parse(payload);
-      if (evt.type === "TEXT_MESSAGE_CONTENT" && typeof evt.delta === "string") {
-        reply += evt.delta;
-      }
-    } catch {
-      // 忽略非 JSON 事件行
-    }
-  }
-  return reply.trim() || "已為您送出指令給家庭系統。";
-}
-
 export function useVoiceBridge(
+  /** 送出指令並等到執行結束，回傳要朗讀的回覆；失敗時 reject。 */
+  sendCommand: (text: string) => Promise<string>,
   onSystemUpdated?: () => void,
-  onSendToChat?: (text: string) => boolean,
 ): VoiceBridge {
   const [speakerState, setSpeakerState] = useState<SpeakerState>("idle");
   const [isRecording, setIsRecording] = useState(false);
@@ -142,19 +101,7 @@ export function useVoiceBridge(
   const dispatchCommand = useCallback(
     async (op: number, text: string) => {
       setSpeakerState("processing");
-      if (onSendToChat?.(text)) {
-        if (op !== opRef.current) return;
-        setSpeakerReply("已送交家庭助理，請於右側面板查看或確認");
-        setSpeakerState("replying");
-        release(op);
-        onSystemUpdated?.();
-        setTimeout(() => {
-          onSystemUpdated?.();
-          if (op === opRef.current) setSpeakerState("idle");
-        }, 2500);
-        return;
-      }
-      const reply = await sendToHomeAgent(text);
+      const reply = await sendCommand(text);
       if (op !== opRef.current) return;
       setSpeakerReply(reply);
       setSpeakerState("replying");
@@ -163,7 +110,7 @@ export function useVoiceBridge(
       await speakTTS(reply.slice(0, 80), 0.92, 1.08);
       if (op === opRef.current) setSpeakerState("idle");
     },
-    [onSendToChat, onSystemUpdated, release],
+    [sendCommand, onSystemUpdated, release],
   );
 
   // 模式 A：讓小人唸出台詞 → 聲波傳給音箱 → 送交系統

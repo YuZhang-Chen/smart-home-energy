@@ -1,4 +1,5 @@
-export { VoiceChatInput, submitVoiceMessageToChat } from "./VoiceChatInput";
+export { VoiceChatInput } from "./VoiceChatInput";
+export { submitVoiceMessageToChat } from "./voiceSubmit";
 export { LightActionCard } from "./LightActionCard";
 export { TVActionCard } from "./TVActionCard";
 export { CurtainActionCard } from "./CurtainActionCard";

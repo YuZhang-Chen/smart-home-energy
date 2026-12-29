@@ -5,6 +5,7 @@ import { useVoiceBridge } from "./useVoiceBridge";
 
 type Utterance = { text: string; onend?: () => void; onerror?: () => void };
 let current: Utterance | null = null;
+const send = vi.fn<(text: string) => Promise<string>>();
 
 function mockMic(getUserMedia: () => Promise<unknown>) {
   const mock = vi.fn(getUserMedia);
@@ -14,6 +15,7 @@ function mockMic(getUserMedia: () => Promise<unknown>) {
 
 beforeEach(() => {
   current = null;
+  send.mockReset().mockResolvedValue("好的");
   vi.stubGlobal("SpeechSynthesisUtterance", class { constructor(public text: string) {} });
   vi.stubGlobal("speechSynthesis", {
     cancel: () => {
@@ -34,7 +36,7 @@ afterEach(() => {
 describe("useVoiceBridge", () => {
   it("can retry the microphone after permission is denied", async () => {
     const mic = mockMic(() => Promise.reject(new Error("denied")));
-    const { result } = renderHook(() => useVoiceBridge());
+    const { result } = renderHook(() => useVoiceBridge(send));
     await act(() => result.current.startMic());
     expect(result.current).toMatchObject({ speakerState: "error", busy: false });
     await act(() => result.current.startMic());
@@ -43,7 +45,7 @@ describe("useVoiceBridge", () => {
 
   it("opens only one stream while permission is pending", async () => {
     const mic = mockMic(() => new Promise(() => {}));
-    const { result } = renderHook(() => useVoiceBridge());
+    const { result } = renderHook(() => useVoiceBridge(send));
     await act(async () => {
       void result.current.startMic();
       void result.current.startMic();
@@ -56,7 +58,7 @@ describe("useVoiceBridge", () => {
     const stop = vi.fn();
     let grant: (stream: unknown) => void = () => {};
     mockMic(() => new Promise((resolve) => (grant = resolve)));
-    const { result, unmount } = renderHook(() => useVoiceBridge());
+    const { result, unmount } = renderHook(() => useVoiceBridge(send));
     await act(async () => void result.current.startMic());
     unmount();
     await act(async () => grant({ getTracks: () => [{ stop }] }));
@@ -64,15 +66,18 @@ describe("useVoiceBridge", () => {
   });
 
   it("rejects overlapping commands and accepts a new one while replying", async () => {
-    const fetchMock = vi.fn(async () => new Response('data: {"type":"TEXT_MESSAGE_CONTENT","delta":"好的"}\n'));
-    vi.stubGlobal("fetch", fetchMock);
-    const { result } = renderHook(() => useVoiceBridge());
+    let finish: (reply: string) => void = () => {};
+    send.mockReturnValueOnce(new Promise((resolve) => (finish = resolve)));
+    const { result } = renderHook(() => useVoiceBridge(send));
     await act(async () => void result.current.speakAndSend("開燈"));
     await act(async () => void result.current.speakAndSend("關冷氣"));
     expect(current?.text).toBe("開燈");
     await act(async () => current?.onend?.());
-    await vi.waitFor(() => expect(result.current.speakerState).toBe("replying"));
-    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(result.current).toMatchObject({ speakerState: "processing", busy: true });
+    await act(async () => finish("請問您要操作哪一台？"));
+    expect(result.current).toMatchObject({ speakerState: "replying", busy: false });
+    expect(current?.text).toBe("請問您要操作哪一台？");
+    expect(send).toHaveBeenCalledTimes(1);
 
     await act(async () => void result.current.speakAndSend("關冷氣"));
     expect(result.current).toMatchObject({ speakerState: "listening", busy: true });
@@ -80,8 +85,8 @@ describe("useVoiceBridge", () => {
 
   it("still sends when speech synthesis never fires an event, and recovers from errors", async () => {
     vi.useFakeTimers();
-    vi.stubGlobal("fetch", vi.fn(async () => new Response("後端忙碌", { status: 409 })));
-    const { result } = renderHook(() => useVoiceBridge());
+    send.mockRejectedValueOnce(new Error("後端忙碌"));
+    const { result } = renderHook(() => useVoiceBridge(send));
     await act(async () => void result.current.speakAndSend("開燈"));
     await act(() => vi.advanceTimersByTimeAsync(6000));
     expect(result.current).toMatchObject({ speakerState: "error", busy: false, errorText: "後端忙碌" });

@@ -124,7 +124,7 @@ export default function App() {
     setAssistantOpen(true);
     return submitVoiceMessageToChat(text);
   }, []);
-  const voice = useVoiceBridge(refresh, sendVoiceToChat);
+  const voice = useVoiceBridge(sendVoiceToChat, refresh);
 
   const curtainStatus = home?.devices["curtain-1"]?.state ?? null;
   useEffect(() => {
